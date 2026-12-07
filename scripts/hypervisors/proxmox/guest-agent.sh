@@ -150,6 +150,7 @@ pve_ga_signature() {
       "$FB_SCRIPT" "$FB_NET"
     pve_ga_hold_patterns "${PVE_GA_NAME:-}"
     printf '%s\n%s\n%s\n' "${LAB_ADMIN_USER:-Administrator}" "${LAB_DOMAIN:-}" "${LAB_ADMIN_PASSWORD:-}"
+    printf '%s\n%s\n' "${LAB_WINDOWS_TIMEZONE:-}" "$(fb_time_role "${PVE_GA_NAME:-}")"
   } | sha256sum | awk '{print $1}'
 }
 
@@ -239,6 +240,7 @@ pve_ga_plant_mounted() {
     rm -f "$installed_keep"
   fi
   pve_ga_hold_services "$name" "$win" "$dir" || return 1
+  fb_set_time "$name" "$win" || return 1
   if [[ ! -f "${hive}.before-pve-ga" ]]; then
     cp -a -- "$hive" "${hive}.before-pve-ga" || return 1
   fi

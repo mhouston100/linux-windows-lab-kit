@@ -128,6 +128,7 @@ create_one_vm() {
     --vcpus "$cpus"
     --cpu host-passthrough
     --boot uefi
+    --clock "offset=timezone,xpath0.set=./@timezone=${LAB_TIMEZONE}"
     --os-variant win11
     --disk "path=${dest},format=qcow2,bus=sata"
     --channel unix,target_type=virtio,name=org.qemu.guest_agent.0

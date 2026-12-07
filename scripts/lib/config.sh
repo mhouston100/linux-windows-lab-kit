@@ -126,6 +126,13 @@ resolve_paths() {
   : "${LIBVIRT_URI:=qemu:///system}"
   : "${LAB_PREFIX:=HYD}"
   : "${LAB_NETWORK_NAME:=CorpNet}"
+  # Lab time. The hypervisor gives the guests a hardware clock in LAB_TIMEZONE
+  # (an IANA name), and Windows reads it in LAB_WINDOWS_TIMEZONE (a Windows zone
+  # id). The two must name the same zone. LAB_TIME_SOURCE keeps the hardware
+  # clock and serves it; the other guests sync from the domain.
+  : "${LAB_TIMEZONE:=Australia/Sydney}"
+  : "${LAB_WINDOWS_TIMEZONE:=AUS Eastern Standard Time}"
+  : "${LAB_TIME_SOURCE:=${LAB_PREFIX}-DC1}"
   # The kit ships with this account and its credentials cached on every guest.
   # They cannot change, so they are fixed here and lab.env and the environment
   # do not override them. python/labkit/config.py names the same account.

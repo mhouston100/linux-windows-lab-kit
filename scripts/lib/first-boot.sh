@@ -32,3 +32,45 @@ fb_runonce_record() {
     "$name" sz \
     "$FB_RUNONCE"
 }
+
+# Time service role of guest $1: "source" for LAB_TIME_SOURCE, else "member".
+fb_time_role() {
+  if [[ "$1" == "${LAB_TIME_SOURCE:-}" ]]; then
+    printf 'source\n'
+  else
+    printf 'member\n'
+  fi
+}
+
+# Set the Windows time zone and the time service role in the SYSTEM hive of
+# guest $1, mounted Windows directory $2, before the first boot. The domain
+# controller keeps the hardware clock and serves it. Every other guest takes
+# its time from the domain hierarchy, so a logon never meets a skewed clock.
+fb_set_time() {
+  local name="$1" win="$2" system software role
+  system="$(find "$win" -maxdepth 4 -type f -ipath '*/system32/config/SYSTEM' -print -quit)"
+  software="$(find "$win" -maxdepth 4 -type f -ipath '*/system32/config/SOFTWARE' -print -quit)"
+  if [[ -z "$system" || -z "$software" ]]; then
+    warn "SYSTEM or SOFTWARE hive not found on ${name}"
+    return 1
+  fi
+  if [[ ! -f "${system}.before-lab-time" ]]; then
+    cp -a -- "$system" "${system}.before-lab-time" || return 1
+  fi
+  ga_hive_tool
+  dotnet "$GA_HIVE_TOOL" "$system" --timezone "$software" "$LAB_WINDOWS_TIMEZONE" >/dev/null || return 1
+  role="$(fb_time_role "$name")"
+  if [[ "$role" == source ]]; then
+    # Serve the local clock as a reliable source and do not sync from anywhere.
+    {
+      ga_hive_record 'CurrentControlSet\Services\W32Time\Parameters' 'Type' sz 'NoSync'
+      ga_hive_record 'CurrentControlSet\Services\W32Time\Config' 'AnnounceFlags' dword '5'
+    } | dotnet "$GA_HIVE_TOOL" "$system" || return 1
+  else
+    {
+      ga_hive_record 'CurrentControlSet\Services\W32Time\Parameters' 'Type' sz 'NT5DS'
+      ga_hive_record 'CurrentControlSet\Services\W32Time\Config' 'AnnounceFlags' dword '10'
+    } | dotnet "$GA_HIVE_TOOL" "$system" || return 1
+  fi
+  log "Time zone ${LAB_WINDOWS_TIMEZONE} on ${name}; time ${role}"
+}

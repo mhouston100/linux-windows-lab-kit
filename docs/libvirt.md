@@ -22,6 +22,8 @@ Disk: qcow2, OVMF, SATA boot, e1000 NICs, virtio-serial channel `org.qemu.guest_
 
 Stage 3 mounts each converted qcow2 and plants the same offline payload as Proxmox: qemu-ga files, `C:\Windows\Temp\lab-kit\first-boot.ps1`, and RunOnce plus one-shot autologon. First-boot reads `config/guest-network.tsv`, matches kit hostnames (`DC1` / `GW1`) to topology names (`HYD-DC1` / `HYD-GW1`), sets addresses, finishes DHCP on the DC, and configures RRAS NAT. On the gateway, **full** NAT is the Up NIC with DHCP outside `10.0.0.0/24`; **private** is the other Up NIC. Then it runs the qemu-ga installer.
 
+Time: each guest's hardware clock runs in `LAB_TIMEZONE` (default `Australia/Sydney`, libvirt `<clock offset='timezone'>`), and the plant sets the Windows zone to `LAB_WINDOWS_TIMEZONE` (default `AUS Eastern Standard Time`) in the SYSTEM hive, so Windows reads the clock correctly from the first boot. `LAB_TIME_SOURCE` (default `HYD-DC1`) keeps the hardware clock and announces itself as a reliable time source (W32Time `NoSync`, `AnnounceFlags 5`). Every other guest syncs from the domain (`NT5DS`). A guest whose clock disagrees with the DC cannot complete the planted domain autologon, so first-boot never runs.
+
 Re-arm after a disk has already booted (guests must be off):
 
 ```bash

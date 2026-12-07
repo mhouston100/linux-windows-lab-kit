@@ -27,10 +27,29 @@ if (args.Length == 3 && args[1] == "--hold")
     return 0;
 }
 
+if (args.Length == 4 && args[1] == "--timezone")
+{
+    // HiveSet SYSTEM --timezone SOFTWARE NAME: set the Windows time zone from
+    // the definition under Time Zones\NAME in the SOFTWARE hive.
+    using var softStream = File.Open(args[2], FileMode.Open, FileAccess.Read, FileShare.Read);
+    using var softHive = new RegistryHive(softStream);
+    using var sysStream = File.Open(args[0], FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+    using var sysHive = new RegistryHive(sysStream);
+    var bias = SetTimeZone(sysHive, softHive, args[3], DateTime.UtcNow);
+    if (bias == null)
+    {
+        return 1;
+    }
+    sysStream.Flush();
+    Console.Out.Write($"{args[3]}\t{bias}\n");
+    return 0;
+}
+
 if (args.Length != 1)
 {
     Console.Error.WriteLine("usage: HiveSet HIVE < records");
     Console.Error.WriteLine("       HiveSet SYSTEM --hold PATTERNS");
+    Console.Error.WriteLine("       HiveSet SYSTEM --timezone SOFTWARE NAME");
     return 2;
 }
 
@@ -65,6 +84,11 @@ static int Apply(RegistryHive hive, Stream input)
             return 1;
         }
 
+        // An offline SYSTEM hive has no CurrentControlSet link. Use the set it boots.
+        if (key.StartsWith(@"CurrentControlSet\", StringComparison.OrdinalIgnoreCase))
+        {
+            key = $"ControlSet{CurrentControlSet(hive):000}" + key.Substring("CurrentControlSet".Length);
+        }
         // A missing key would update a Windows security descriptor, and that
         // API does not exist on Linux. The lab keys are already in the hive.
         var node = hive.Root.CreateSubKey(key);
@@ -110,10 +134,7 @@ static List<string>? HoldServices(RegistryHive hive, string[] patterns)
         }
         rules.Add(new Regex(text, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
     }
-    var select = hive.Root.OpenSubKey("Select");
-    var current = select?.GetValue("Current");
-    var number = current is int i ? i : current is uint u ? (int)u : 1;
-    var services = hive.Root.OpenSubKey($"ControlSet{number:000}\\Services");
+    var services = hive.Root.OpenSubKey($"ControlSet{CurrentControlSet(hive):000}\\Services");
     if (services == null)
     {
         Console.Error.WriteLine("The SYSTEM hive has no Services key");
@@ -140,6 +161,88 @@ static List<string>? HoldServices(RegistryHive hive, string[] patterns)
         held.Add($"{name}\t{startNumber}");
     }
     return held;
+}
+
+static int CurrentControlSet(RegistryHive hive)
+{
+    var current = hive.Root.OpenSubKey("Select")?.GetValue("Current");
+    return current is int i ? i : current is uint u ? (int)u : 1;
+}
+
+// Copy a zone from the SOFTWARE hive's Time Zones list into the SYSTEM hive,
+// as Windows does when the zone is picked. Windows reads the RTC as local time
+// in this zone from the first boot. Returns the bias in force now, in minutes.
+static int? SetTimeZone(RegistryHive system, RegistryHive software, string name, DateTime utcNow)
+{
+    var zone = software.Root.OpenSubKey($@"Microsoft\Windows NT\CurrentVersion\Time Zones\{name}");
+    if (zone?.GetValue("TZI") is not byte[] tzi || tzi.Length < 44)
+    {
+        Console.Error.WriteLine($"Time zone '{name}' is not in the SOFTWARE hive");
+        return null;
+    }
+    var target = system.Root.OpenSubKey($@"ControlSet{CurrentControlSet(system):000}\Control\TimeZoneInformation");
+    if (target == null)
+    {
+        Console.Error.WriteLine("The SYSTEM hive has no TimeZoneInformation key");
+        return null;
+    }
+    // TZI is a REG_TZI_FORMAT: three biases, then the standard and daylight SYSTEMTIME rules.
+    var bias = BitConverter.ToInt32(tzi, 0);
+    var standardBias = BitConverter.ToInt32(tzi, 4);
+    var daylightBias = BitConverter.ToInt32(tzi, 8);
+    var standardStart = tzi[12..28];
+    var daylightStart = tzi[28..44];
+    var standardName = zone.GetValue("MUI_Std") as string ?? zone.GetValue("Std") as string ?? name;
+    var daylightName = zone.GetValue("MUI_Dlt") as string ?? zone.GetValue("Dlt") as string ?? name;
+    var active = bias + (InDaylight(utcNow, bias, daylightBias, standardStart, daylightStart) ? daylightBias : standardBias);
+
+    target.SetValue("Bias", bias, RegistryValueType.Dword);
+    target.SetValue("StandardBias", standardBias, RegistryValueType.Dword);
+    target.SetValue("DaylightBias", daylightBias, RegistryValueType.Dword);
+    target.SetValue("StandardStart", standardStart, RegistryValueType.Binary);
+    target.SetValue("DaylightStart", daylightStart, RegistryValueType.Binary);
+    target.SetValue("StandardName", standardName, RegistryValueType.String);
+    target.SetValue("DaylightName", daylightName, RegistryValueType.String);
+    target.SetValue("TimeZoneKeyName", name, RegistryValueType.String);
+    target.SetValue("DynamicDaylightTimeDisabled", 0, RegistryValueType.Dword);
+    target.SetValue("ActiveTimeBias", active, RegistryValueType.Dword);
+    return active;
+}
+
+// A TZI rule is a SYSTEMTIME: month, day of week, week of the month (5 is the
+// last), hour and minute. Returns the local time it falls on in YEAR.
+static DateTime? Transition(byte[] rule, int year)
+{
+    int Field(int index) => BitConverter.ToUInt16(rule, index * 2);
+    var month = Field(1);
+    if (month == 0)
+    {
+        return null;
+    }
+    var first = new DateTime(year, month, 1);
+    var day = 1 + ((Field(2) - (int)first.DayOfWeek + 7) % 7) + (Field(3) - 1) * 7;
+    while (day > DateTime.DaysInMonth(year, month))
+    {
+        day -= 7;
+    }
+    return new DateTime(year, month, day, Field(4), Field(5), 0);
+}
+
+static bool InDaylight(DateTime utc, int bias, int daylightBias, byte[] standardStart, byte[] daylightStart)
+{
+    // Work in local standard time. Daylight starts at a standard-time hour and
+    // ends at a daylight-time hour, which is DaylightBias minutes off standard.
+    var local = utc.AddMinutes(-bias);
+    var start = Transition(daylightStart, local.Year);
+    var end = Transition(standardStart, local.Year)?.AddMinutes(daylightBias);
+    if (start == null || end == null)
+    {
+        return false;
+    }
+    // In the southern hemisphere daylight time spans the new year.
+    return start < end
+        ? local >= start && local < end
+        : local >= start || local < end;
 }
 
 static bool IsDword(object? value, int expected)
@@ -352,6 +455,99 @@ static int HoldSelfTest()
     }
     File.Delete(path);
     File.Delete(patterns);
+    return TimeZoneSelfTest();
+}
+
+static int TimeZoneSelfTest()
+{
+    var softPath = Path.Combine(Path.GetTempPath(), "lab-hive-tz-software.hive");
+    var sysPath = Path.Combine(Path.GetTempPath(), "lab-hive-tz-system.hive");
+    File.Delete(softPath);
+    File.Delete(sysPath);
+    // AUS Eastern Standard Time as Windows Server ships it.
+    var tzi = Convert.FromHexString(
+        "a8fdffff00000000c4ffffff0000040000000100030000000000000000000a00000001000200000000000000");
+    using (var stream = File.Create(softPath))
+    using (var hive = CreateEmptyHive(stream))
+    {
+        var zone = EnsurePath(hive, @"Microsoft\Windows NT\CurrentVersion\Time Zones\AUS Eastern Standard Time");
+        zone.SetValue("TZI", tzi, RegistryValueType.Binary);
+        zone.SetValue("MUI_Std", "@tzres.dll,-672", RegistryValueType.String);
+        zone.SetValue("MUI_Dlt", "@tzres.dll,-671", RegistryValueType.String);
+        stream.Flush();
+    }
+    using (var stream = File.Create(sysPath))
+    using (var hive = CreateEmptyHive(stream))
+    {
+        EnsurePath(hive, "Select").SetValue("Current", 1, RegistryValueType.Dword);
+        var tz = EnsurePath(hive, @"ControlSet001\Control\TimeZoneInformation");
+        tz.SetValue("Bias", 480, RegistryValueType.Dword);
+        tz.SetValue("TimeZoneKeyName", "Pacific Standard Time", RegistryValueType.String);
+        EnsurePath(hive, @"ControlSet001\Services\W32Time\Parameters")
+            .SetValue("Type", "NT5DS", RegistryValueType.String);
+        stream.Flush();
+    }
+
+    // Sydney daylight time ends 16:00 UTC on 4 April 2026 and starts 16:00 UTC on 3 October 2026.
+    var cases = new (DateTime Utc, int Bias)[]
+    {
+        (new DateTime(2026, 12, 7, 8, 0, 0, DateTimeKind.Utc), -660),
+        (new DateTime(2026, 7, 1, 0, 0, 0, DateTimeKind.Utc), -600),
+        (new DateTime(2026, 4, 4, 15, 59, 0, DateTimeKind.Utc), -660),
+        (new DateTime(2026, 4, 4, 16, 1, 0, DateTimeKind.Utc), -600),
+        (new DateTime(2026, 10, 3, 15, 59, 0, DateTimeKind.Utc), -600),
+        (new DateTime(2026, 10, 3, 16, 1, 0, DateTimeKind.Utc), -660),
+    };
+    using (var soft = File.Open(softPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+    using (var softHive = new RegistryHive(soft))
+    using (var sys = File.Open(sysPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+    using (var sysHive = new RegistryHive(sys))
+    {
+        foreach (var (utc, want) in cases)
+        {
+            if (SetTimeZone(sysHive, softHive, "AUS Eastern Standard Time", utc) != want)
+            {
+                Console.Error.WriteLine($"time zone self-test failed at {utc:u}");
+                return 1;
+            }
+        }
+        if (SetTimeZone(sysHive, softHive, "No Such Zone", cases[0].Utc) != null)
+        {
+            Console.Error.WriteLine("time zone self-test accepted a missing zone");
+            return 1;
+        }
+        var payload = new MemoryStream();
+        WriteField(payload, @"CurrentControlSet\Services\W32Time\Parameters");
+        WriteField(payload, "Type");
+        WriteField(payload, "sz");
+        WriteField(payload, "NoSync");
+        payload.Position = 0;
+        if (Apply(sysHive, payload) != 0)
+        {
+            return 1;
+        }
+        sys.Flush();
+    }
+    using (var stream = File.Open(sysPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+    using (var hive = new RegistryHive(stream))
+    {
+        var tz = hive.Root.OpenSubKey(@"ControlSet001\Control\TimeZoneInformation");
+        var w32 = hive.Root.OpenSubKey(@"ControlSet001\Services\W32Time\Parameters");
+        if (tz?.GetValue("TimeZoneKeyName") as string != "AUS Eastern Standard Time"
+            || !IsDword(tz.GetValue("Bias"), -600)
+            || !IsDword(tz.GetValue("DaylightBias"), -60)
+            || tz.GetValue("StandardName") as string != "@tzres.dll,-672"
+            || tz.GetValue("DaylightStart") is not byte[] start
+            || !start.SequenceEqual(tzi[28..44])
+            || hive.Root.OpenSubKey("CurrentControlSet") != null
+            || w32?.GetValue("Type") as string != "NoSync")
+        {
+            Console.Error.WriteLine("time zone self-test failed");
+            return 1;
+        }
+    }
+    File.Delete(softPath);
+    File.Delete(sysPath);
     Console.WriteLine("hive self-test ok");
     return 0;
 }
