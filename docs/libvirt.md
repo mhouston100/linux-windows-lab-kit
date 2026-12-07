@@ -14,6 +14,7 @@ A live run on this host created, started, and stopped HYD-DC1, HYD-GW1, and HYD-
 |---------|---------|
 | `LIBVIRT_URI` | Connection. Default `qemu:///system` |
 | `LIBVIRT_VIRTIO_ISO` | virtio-win ISO for the qemu-ga plant. Blank also accepts `PVE_VIRTIO_ISO` |
+| `LIBVIRT_RESTORE_WAIT` | Seconds `lab-ctl.sh restore-services` waits for the restore script in each guest. Blank uses `PVE_RESTORE_WAIT`, then 1800 |
 | `VM_ROOT` | Per-guest qcow2 folder. Create/start set `711` on the folder and `644` on the disks so `libvirt-qemu` can open them |
 
 Disk: qcow2, OVMF, SATA boot, e1000 NICs, virtio-serial channel `org.qemu.guest_agent.0`. CorpNet is `LAB_PREFIX-LAB_NETWORK_NAME` (default `HYD-CorpNet`). The gateway’s second NIC uses libvirt `default` NAT.
@@ -33,6 +34,8 @@ HYPERVISOR=libvirt ./scripts/plant-first-boot.sh --from-convert
 ```
 
 Day-to-day control: `HYPERVISOR=libvirt ./scripts/lab-ctl.sh start|stop|status|health`.
+
+HYD-CM1 boots with SQL Server, Configuration Manager and WSUS held (disabled on the disk by stage 3, see `config/hypervisors/proxmox/hold-services.tsv`). `HYPERVISOR=libvirt ./scripts/lab-ctl.sh restore-services` runs `C:\Windows\Temp\pve-ga\restore-held-services.ps1` in every running guest through the guest agent (`guest-exec`, polled with `guest-exec-status`). It puts back the saved start types and starts the services, database first. Guests with nothing held report "Nothing to restore." It is safe to run again when a service did not start the first time.
 
 ## Host
 

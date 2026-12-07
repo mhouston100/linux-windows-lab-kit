@@ -69,6 +69,41 @@ lv_agent_ready() {
   lv_virsh qemu-agent-command "$1" '{"execute":"guest-ping"}' >/dev/null 2>&1
 }
 
+# Run a program in guest $1 through the QEMU guest agent (guest-exec) and wait
+# up to $2 seconds for it. $3 is the program, the rest its arguments. Prints
+# what it wrote and returns its exit code.
+lv_agent_exec() {
+  local name="$1" max="$2" request reply pid state waited=0
+  shift 2
+  request="$(python3 -c 'import json, sys
+print(json.dumps({"execute": "guest-exec", "arguments": {
+    "path": sys.argv[1], "arg": sys.argv[2:], "capture-output": True}}))' "$@")"
+  reply="$(lv_virsh qemu-agent-command "$name" "$request")" \
+    || die "The guest agent on ${name} did not start $1"
+  pid="$(printf '%s' "$reply" | python3 -c 'import json, sys; print(json.load(sys.stdin)["return"]["pid"])')" \
+    || die "The guest agent on ${name} did not return a process id"
+  while [[ "$waited" -lt "$max" ]]; do
+    reply="$(lv_virsh qemu-agent-command "$name" "{\"execute\":\"guest-exec-status\",\"arguments\":{\"pid\":${pid}}}")" \
+      || die "The guest agent on ${name} stopped answering while $1 ran"
+    # First line: running, or the exit code. Then the program's output, which the agent sends base64-encoded.
+    state="$(printf '%s' "$reply" | python3 -c 'import base64, json, sys
+r = json.load(sys.stdin)["return"]
+if not r.get("exited"):
+    print("running")
+else:
+    print(r.get("exitcode", 0))
+    for key in ("out-data", "err-data"):
+        sys.stdout.write(base64.b64decode(r.get(key, "")).decode("utf-8", "replace"))')"
+    if [[ "${state%%$'\n'*}" != running ]]; then
+      [[ "$state" == *$'\n'* ]] && printf '%s' "${state#*$'\n'}"
+      return "${state%%$'\n'*}"
+    fi
+    sleep 5
+    waited=$((waited + 5))
+  done
+  die "$1 in ${name} did not finish within ${max}s"
+}
+
 lv_wait_agent() {
   local name="$1" max="${PVE_AGENT_WAIT:-1800}" need="${PVE_AGENT_STABLE:-120}"
   local elapsed=0 since=0 now state
@@ -165,8 +200,33 @@ cmd_stop() {
   done
 }
 
+# Runs restore-held-services.ps1 in each running guest through the guest agent.
+# SQL Server and Configuration Manager can take many minutes to start.
 cmd_restore_services() {
-  die "restore-services is not wired on libvirt yet. Use the Proxmox backend or run restore-held-services.ps1 in the guest."
+  load_boot_order
+  local i name state out rc failed=0
+  local max="${LIBVIRT_RESTORE_WAIT:-${PVE_RESTORE_WAIT:-1800}}"
+  for i in "${!NAMES[@]}"; do
+    name="${NAMES[$i]}"
+    state="$(hv_vm_state "$name")"
+    if [[ "$state" != "running" ]]; then
+      log "$name is not running — skip"
+      continue
+    fi
+    lv_agent_ready "$name" || die "The guest agent on ${name} is not answering"
+    log "Restoring held services on ${name}"
+    set +e
+    out="$(lv_agent_exec "$name" "$max" powershell.exe -NoProfile -ExecutionPolicy Bypass \
+      -File 'C:\Windows\Temp\pve-ga\restore-held-services.ps1')"
+    rc=$?
+    set -e
+    [[ -n "$out" ]] && log "${name}: ${out//$'\n'/ }"
+    if [[ "$rc" -ne 0 ]]; then
+      warn "${name}: some services did not start (exit ${rc}). See C:\\Windows\\Temp\\pve-ga\\restore-services.log"
+      failed=1
+    fi
+  done
+  [[ "$failed" -eq 0 ]] || exit 1
 }
 
 case "$CMD" in
