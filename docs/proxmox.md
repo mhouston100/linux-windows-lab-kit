@@ -33,6 +33,7 @@ Choosing Proxmox replaces the VM directory with these fields. They are saved in 
 | `PVE_VIRTIO_ISO` | virtio-win ISO downloaded on this machine. Every stage stops until this file exists |
 | `PVE_AGENT_WAIT` | Seconds to wait for the guest agent. Default 1800 |
 | `PVE_AGENT_STABLE` | Seconds the agent must keep answering before the next guest starts. Default 120. HYD-CM1 runs SQL Server and Configuration Manager on little memory, so its restart is slow |
+| `LAB_DNS_FORWARDERS` | DNS forwarders for the DC. Blank uses the DNS servers of the machine running the kit, then 1.1.1.1. Change it when the node's network cannot reach those (another LAN, or a VPN on this machine). `lab-ctl.sh set-dns` and `start` push it to the DC through the guest agent |
 | `PVE_RESTORE_WAIT` | Seconds `lab-ctl.sh restore-services` waits for the restore script in each guest. Default 1800 |
 | `PVE_STOP_WAIT` | Seconds to wait for a guest to shut down before the hard stop. Default 300 |
 

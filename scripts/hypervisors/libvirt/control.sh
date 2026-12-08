@@ -26,6 +26,7 @@ Commands:
   health              status plus disk and network checks
   list                List topology VMs and boot order
   restore-services    Turn the services disabled on the disk (hold-services.tsv)
+  set-dns             Set the DC's DNS forwarders (LAB_DNS_FORWARDERS) and clear its cache
 
 Options:
   --no-wait           Do not apply the settle time between starts
@@ -176,6 +177,7 @@ cmd_start() {
       sleep "${WAITSECS[$i]}"
     fi
   done
+  cmd_set_dns || warn "DNS forwarders were not set on ${LAB_DC}. Run lab-ctl.sh set-dns once it is up."
 }
 
 cmd_stop() {
@@ -229,6 +231,28 @@ cmd_restore_services() {
   [[ "$failed" -eq 0 ]] || exit 1
 }
 
+# Set the DC's DNS forwarders through the guest agent and clear its cache.
+# start runs it last, so names that failed while the gateway was down resolve.
+cmd_set_dns() {
+  local list out rc
+  list="$(lab_dns_forwarders)" || return 1
+  if [[ "$(hv_vm_state "$LAB_DC")" != "running" ]]; then
+    warn "${LAB_DC} is not running"
+    return 1
+  fi
+  if ! lv_agent_ready "$LAB_DC"; then
+    warn "The guest agent on ${LAB_DC} is not answering"
+    return 1
+  fi
+  log "Setting DNS forwarders on ${LAB_DC}: ${list}"
+  set +e
+  out="$(lv_agent_exec "$LAB_DC" 120 powershell.exe -NoProfile -Command "$(lab_dns_apply_ps "$list")")"
+  rc=$?
+  set -e
+  [[ -n "$out" ]] && log "${LAB_DC}: ${out//$'\n'/ }"
+  return "$rc"
+}
+
 case "$CMD" in
   start) cmd_start ;;
   stop) cmd_stop ;;
@@ -236,5 +260,6 @@ case "$CMD" in
   health) cmd_health ;;
   list) cmd_list ;;
   restore-services) cmd_restore_services ;;
+  set-dns) cmd_set_dns || die "DNS forwarders were not set on ${LAB_DC}" ;;
   *) usage; exit 1 ;;
 esac

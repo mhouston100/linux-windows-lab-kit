@@ -1644,3 +1644,90 @@ class ImportPlanTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DnsForwarderTests(unittest.IsolatedAsyncioTestCase):
+    repo = Path(__file__).resolve().parents[2]
+
+    def _detect(self, resolvectl_output: str, fallback: str | None = None) -> str:
+        """Run lab_dns_detect with a stub resolvectl printing RESOLVECTL_OUTPUT."""
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "resolvectl"
+            stub.write_text(f"#!/bin/sh\ncat <<'OUT'\n{resolvectl_output}\nOUT\n", encoding="utf-8")
+            stub.chmod(0o755)
+            env = {"PATH": f"{tmp}:/usr/bin:/bin"}
+            if fallback is not None:
+                env["LAB_DNS_FALLBACK"] = fallback
+            completed = subprocess.run(
+                ["bash", "-c", 'source "$1"; lab_dns_detect', "t", str(self.repo / "scripts" / "lib" / "dns.sh")],
+                capture_output=True, text=True, env=env, check=False,
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            return completed.stdout.strip()
+
+    def test_clean_accepts_ipv4_lists_and_rejects_anything_else(self) -> None:
+        from labkit.config import dns_forwarders_clean
+
+        self.assertEqual(dns_forwarders_clean(""), "")
+        self.assertEqual(dns_forwarders_clean(" 8.8.8.8, 1.1.1.1 "), "8.8.8.8,1.1.1.1")
+        self.assertEqual(dns_forwarders_clean("8.8.8.8 1.1.1.1,8.8.8.8"), "8.8.8.8,1.1.1.1")
+        for bad in ("256.1.1.1", "dns.google", "1.2.3", "8.8.8.8,::1"):
+            self.assertIsNone(dns_forwarders_clean(bad), bad)
+
+    def test_detect_keeps_servers_a_guest_can_reach_then_the_fallback(self) -> None:
+        output = "\n".join((
+            "Global: 127.0.0.53",
+            "Link 6 (wlan0): 192.168.1.1 fe80::1%wlan0",
+            "Link 9 (tailscale0): 100.100.100.100",
+            "Link 4 (virbr-hyd): 10.0.0.2 169.254.1.1",
+            "Link 7 (eno1): 192.168.1.1 9.9.9.9",
+        ))
+        self.assertEqual(self._detect(output), "192.168.1.1,9.9.9.9,1.1.1.1")
+        self.assertEqual(self._detect("Global: 127.0.0.53"), "1.1.1.1")
+        self.assertEqual(self._detect("Link 2 (eno1): 1.1.1.1"), "1.1.1.1")
+        self.assertEqual(self._detect("Link 2 (eno1): 192.168.1.1", fallback=""), "192.168.1.1")
+
+    def test_configured_list_is_checked_and_planted_for_first_boot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            win = Path(tmp) / "Windows"
+            win.mkdir()
+            script = (
+                'log(){ :; }; warn(){ :; }; die(){ echo "$*" >&2; exit 1; }; '
+                f'ROOT_DIR="{self.repo}"; source "{self.repo}/scripts/lib/first-boot.sh"; fb_stage_files "$1"'
+            )
+            env = {"PATH": "/usr/bin:/bin", "LAB_DNS_FORWARDERS": " 9.9.9.9 ,1.1.1.1"}
+            completed = subprocess.run(["bash", "-c", script, "t", str(win)],
+                                       capture_output=True, text=True, env=env, check=False)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            planted = (win / "Temp" / "lab-kit" / "dns-forwarders.txt").read_bytes()
+            self.assertEqual(planted, b"9.9.9.9\r\n1.1.1.1\r\n")
+            env["LAB_DNS_FORWARDERS"] = "9.9.9.9,dns.google"
+            completed = subprocess.run(["bash", "-c", script, "t", str(win)],
+                                       capture_output=True, text=True, env=env, check=False)
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn("not IPv4: dns.google", completed.stderr)
+
+    async def test_menu_saves_a_valid_list_and_restores_a_bad_one(self) -> None:
+        from textual.widgets import Input
+
+        from labkit.app import LabApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config_dir = root / "config"
+            config_dir.mkdir()
+            env = config_dir / "lab.env"
+            env.write_text("LAB_DOMAIN=Corp\n", encoding="utf-8")
+            (config_dir / "lab.env.example").write_text("LAB_DOMAIN=Corp\n", encoding="utf-8")
+            app = LabApp(load_config(root), [])
+            async with app.run_test(size=(110, 40)) as pilot:
+                box = app.query_one("#dns", Input)
+                box.value = "9.9.9.9, 1.1.1.1"
+                self.assertTrue(app._save_field("dns"))
+                await pilot.pause(0.1)
+                self.assertIn("LAB_DNS_FORWARDERS=9.9.9.9,1.1.1.1", env.read_text(encoding="utf-8"))
+                self.assertEqual(box.value, "9.9.9.9,1.1.1.1")
+                box.value = "9.9.9.9,dns.google"
+                self.assertFalse(app._save_field("dns"))
+                self.assertEqual(box.value, "9.9.9.9,1.1.1.1")
+                self.assertIn("LAB_DNS_FORWARDERS=9.9.9.9,1.1.1.1", env.read_text(encoding="utf-8"))

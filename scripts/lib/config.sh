@@ -5,6 +5,8 @@
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 # shellcheck source=hypervisor.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hypervisor.sh"
+# shellcheck source=dns.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dns.sh"
 
 # Sane defaults for this lab host. --dest replaces the root; source/ and tmp/
 # stay underneath it so a kit never lands in the git repo or on a full /home.
@@ -132,7 +134,12 @@ resolve_paths() {
   # clock and serves it; the other guests sync from the domain.
   : "${LAB_TIMEZONE:=Australia/Sydney}"
   : "${LAB_WINDOWS_TIMEZONE:=AUS Eastern Standard Time}"
-  : "${LAB_TIME_SOURCE:=${LAB_PREFIX}-DC1}"
+  : "${LAB_DC:=${LAB_PREFIX}-DC1}"
+  : "${LAB_TIME_SOURCE:=${LAB_DC}}"
+  # Forwarders for the DC's DNS server. Blank uses this machine's DNS servers,
+  # then LAB_DNS_FALLBACK. See scripts/lib/dns.sh.
+  : "${LAB_DNS_FORWARDERS:=}"
+  : "${LAB_DNS_FALLBACK=1.1.1.1}"
   # The kit ships with this account and its credentials cached on every guest.
   # They cannot change, so they are fixed here and lab.env and the environment
   # do not override them. python/labkit/config.py names the same account.

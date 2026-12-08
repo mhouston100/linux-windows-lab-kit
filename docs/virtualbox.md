@@ -48,6 +48,8 @@ Reading the Guest Additions ISO and writing the offline registry do not need sud
 
 `health` checks that each lab VM is registered, has a SATA disk, and is on the CorpNet internal network.
 
+`set-dns` sets the DC's DNS forwarders from `LAB_DNS_FORWARDERS` and clears its cache; `start` runs it once every server is up. It runs PowerShell on the DC with `VBoxManage guestcontrol` as the kit account (password passed in a 0600 temporary file) and relaunches itself elevated, since a guestcontrol process can get a filtered token. This path has not been run against a live VirtualBox lab yet; the first boot sets the same forwarders from the planted list either way.
+
 Reset deletes:
 
 - every topology VM whose name starts with `LAB_PREFIX`, after powering it off

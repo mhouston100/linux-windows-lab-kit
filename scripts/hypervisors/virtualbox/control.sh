@@ -23,6 +23,7 @@ Commands:
   status              Show VMState for each lab VM
   health              status + VirtualBox disk and network checks
   list                List topology VMs and boot order
+  set-dns             Set the DC's DNS forwarders (LAB_DNS_FORWARDERS) and clear its cache
 
 Options:
   --no-wait           Do not apply the settle time between starts
@@ -126,6 +127,7 @@ cmd_start() {
       fi
     fi
   done
+  cmd_set_dns || warn "DNS forwarders were not set on ${LAB_DC}. Run lab-ctl.sh set-dns once it is up."
   marker_set "${MARKERS_DIR}/lab-started.done"
   cmd_status
 }
@@ -201,11 +203,43 @@ cmd_health() {
   log "Health check PASSED"
 }
 
+# Set the DC's DNS forwarders through Guest Additions (guestcontrol, as the
+# kit account) and clear its cache. A guestcontrol process can get a filtered
+# token under UAC, so the script relaunches itself elevated; the plant set
+# ConsentPromptBehaviorAdmin 0, so that needs no prompt. It writes its output to
+# a file because the elevated process has no console here.
+cmd_set_dns() {
+  local list inner encoded outer pwfile out rc
+  list="$(lab_dns_forwarders)" || return 1
+  if [[ "$(vm_state "$LAB_DC")" != "running" ]]; then
+    warn "${LAB_DC} is not running"
+    return 1
+  fi
+  inner="\$o = 'C:\\Windows\\Temp\\lab-set-dns.txt'; try { & { $(lab_dns_apply_ps "$list") } *> \$o } catch { 'FAILED: ' + \$_.Exception.Message | Out-File \$o }"
+  encoded="$(printf '%s' "$inner" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)"
+  outer="\$o = 'C:\\Windows\\Temp\\lab-set-dns.txt'; Remove-Item \$o -ErrorAction SilentlyContinue; Start-Process powershell.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-EncodedCommand','${encoded}'; \$r = Get-Content \$o -ErrorAction SilentlyContinue; \$r; if (-not (\$r -match '^DNS forwarders: ')) { exit 1 }"
+  pwfile="$(mktemp "${TMPDIR:-/tmp}/lab-vbox-pw.XXXXXX")"
+  chmod 600 "$pwfile"
+  printf '%s' "$LAB_ADMIN_PASSWORD" >"$pwfile"
+  log "Setting DNS forwarders on ${LAB_DC}: ${list}"
+  set +e
+  out="$(VBoxManage guestcontrol "$LAB_DC" run --exe 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' \
+    --username "$LAB_ADMIN_USER" --domain "$LAB_DOMAIN" --passwordfile "$pwfile" \
+    --wait-stdout --wait-stderr --timeout 180000 \
+    -- -NoProfile -Command "$outer" 2>&1)"
+  rc=$?
+  set -e
+  rm -f "$pwfile"
+  [[ -n "$out" ]] && log "${LAB_DC}: ${out//$'\n'/ }"
+  return "$rc"
+}
+
 case "$CMD" in
   start)  cmd_start ;;
   stop)   cmd_stop ;;
   status) cmd_status ;;
   health) cmd_health ;;
   list)   cmd_list ;;
+  set-dns) cmd_set_dns || die "DNS forwarders were not set on ${LAB_DC}" ;;
   *) usage; die "Unknown command: $CMD" ;;
 esac

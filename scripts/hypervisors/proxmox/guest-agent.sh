@@ -151,6 +151,7 @@ pve_ga_signature() {
     pve_ga_hold_patterns "${PVE_GA_NAME:-}"
     printf '%s\n%s\n%s\n' "${LAB_ADMIN_USER:-Administrator}" "${LAB_DOMAIN:-}" "${LAB_ADMIN_PASSWORD:-}"
     printf '%s\n%s\n' "${LAB_WINDOWS_TIMEZONE:-}" "$(fb_time_role "${PVE_GA_NAME:-}")"
+    lab_dns_forwarders
   } | sha256sum | awk '{print $1}'
 }
 

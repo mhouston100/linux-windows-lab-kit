@@ -19,6 +19,8 @@ from labkit.clipboard import read_clipboard, write_clipboard
 from labkit.config import (
     HypervisorField,
     LabConfig,
+    dns_default,
+    dns_forwarders_clean,
     hypervisor_fields,
     load_config,
     missing_proxmox_settings,
@@ -50,7 +52,7 @@ from labkit.stages import (
 from labkit.ssh_auth import SshSession, login_error, start_ssh_session
 from labkit.sudo_auth import MountHelper, start_mount_helper
 
-_GENERAL = ("kit", "work")
+_GENERAL = ("kit", "work", "dns")
 
 
 def _platform_label(name: str) -> str:
@@ -352,6 +354,8 @@ class LabApp(App[int]):
         self.cfg = config
         self.forward = forward
         self.platform_names = ordered_hypervisors(config.root) or [config.hypervisor]
+        # What a blank LAB_DNS_FORWARDERS means here. Read once: it runs resolvectl.
+        self._dns_default = dns_default(config.root)
         self._busy = False
         self._busy_stage: int | None = None
         self._live_pct: int | None = None
@@ -377,6 +381,11 @@ class LabApp(App[int]):
             with Vertical(id="lab-settings", classes="panel"):
                 yield from self._general_row("Kit ZIP", str(self.cfg.lab_zip_path), "kit")
                 yield from self._general_row("Work directory", str(self.cfg.work_dir), "work")
+                yield Horizontal(
+                    Label("DNS forwarders"),
+                    LabInput(value=self._dns_shown(), id="dns", placeholder="IPv4, comma-separated"),
+                    classes="setting",
+                )
                 yield Checkbox("Parallel disks", value=self.cfg.parallel, id="parallel", compact=True)
             with Vertical(id="stages", classes="panel"):
                 for stage in STAGES:
@@ -417,6 +426,10 @@ class LabApp(App[int]):
                 "virtio_iso": self.cfg.libvirt_virtio_iso,
             },
         )
+
+    def _dns_shown(self) -> str:
+        """The saved list, or this machine's DNS servers plus the fallback."""
+        return self.cfg.dns_forwarders or self._dns_default
 
     @staticmethod
     def _general_row(label: str, value: str, field_id: str) -> ComposeResult:
@@ -637,6 +650,20 @@ class LabApp(App[int]):
             updates["LAB_WORK_DIR"] = work
             updates["SOURCE_DIR"] = str(Path(work) / "source")
             updates["TMP_DIR"] = str(Path(work) / "tmp")
+        elif field_id == "dns":
+            box = self.query_one("#dns", Input)
+            cleaned = dns_forwarders_clean(box.value)
+            if cleaned is None:
+                self.notify("DNS forwarders must be IPv4 addresses, separated by commas.", severity="warning")
+                box.value = self._dns_shown()
+                return False
+            # Blank, or the detected default left as it is, keeps following this machine.
+            if cleaned == self._dns_default:
+                cleaned = ""
+            if cleaned == self.cfg.dns_forwarders:
+                box.value = self._dns_shown()
+                return True
+            updates["LAB_DNS_FORWARDERS"] = cleaned
         elif field_id == "hv-vm-dir":
             vm_dir = self.query_one("#hv-vm-dir", Input).value.strip()
             if vm_dir == str(self.cfg.vm_root):
@@ -704,6 +731,9 @@ class LabApp(App[int]):
         self.cfg = load_config(self.cfg.root)
         if field_id == "hv-token-secret":
             self.query_one("#hv-token-secret", Input).value = ""
+        if field_id == "dns":
+            self.query_one("#dns", Input).value = self._dns_shown()
+            self.notify("Saved. lab-ctl.sh start or set-dns applies it to a running DC.")
         self.refresh_stages()
         return True
 

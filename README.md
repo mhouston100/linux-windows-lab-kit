@@ -168,9 +168,12 @@ The client unattend XML is not applied to a disk yet.
 ./scripts/lab-ctl.sh stop
 ./scripts/lab-ctl.sh status
 ./scripts/lab-ctl.sh health
+./scripts/lab-ctl.sh set-dns        # push LAB_DNS_FORWARDERS to the running DC
 ```
 
 `start` boots in the order in `boot-order.tsv` and waits for that backend's guest service. The settle time (90s for the domain controller, then 30s, then 60s) starts when that VM starts. `--no-wait` skips the settle time. It does not skip the guest-service wait. Stop walks the boot order in reverse. `health` checks that each lab VM is registered, has its disk, and is on CorpNet.
+
+DNS: the DC answers for the lab domain and forwards every other name to `LAB_DNS_FORWARDERS` (the **DNS forwarders** field in the menu). Blank means the DNS servers this machine uses (read from systemd-resolved, NetworkManager, or `resolv.conf`, without loopback, link-local, VPN, or CorpNet addresses), then `LAB_DNS_FALLBACK` (`1.1.1.1`). Guests reach them through the gateway's NAT. Stage 3 plants the list and the DC sets it on its first boot. `start` sets it again once every guest is up and clears the DC's cache, so names that failed while the gateway was still down resolve. `set-dns` does the same on demand after the setting changes.
 
 Phase 5 runs health, a start with `--no-wait`, and a stop, then checks that the three servers are powered off.
 

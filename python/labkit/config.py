@@ -58,6 +58,8 @@ class LabConfig:
     pve_virtio_iso: str = ""
     libvirt_uri: str = "qemu:///system"
     libvirt_virtio_iso: str = ""
+    # LAB_DNS_FORWARDERS as saved. Blank means the detected default (dns_default).
+    dns_forwarders: str = ""
 
     @property
     def markers_dir(self) -> Path:
@@ -176,7 +178,50 @@ def load_config(root: Path, kit: str | None = None, dest: str | None = None) -> 
         pve_virtio_iso=values.get("PVE_VIRTIO_ISO") or "",
         libvirt_uri=values.get("LIBVIRT_URI") or "qemu:///system",
         libvirt_virtio_iso=values.get("LIBVIRT_VIRTIO_ISO") or values.get("PVE_VIRTIO_ISO") or "",
+        dns_forwarders=values.get("LAB_DNS_FORWARDERS") or "",
     )
+
+
+_IPV4 = re.compile(r"^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$")
+
+
+def dns_forwarders_clean(value: str) -> str | None:
+    """A comma-separated IPv4 list with spaces removed, or None when it is not one.
+
+    Blank stays blank: it means the detected default.
+    """
+    parts = [part.strip() for part in value.replace(" ", ",").split(",") if part.strip()]
+    if not parts:
+        return ""
+    if not all(_IPV4.match(part) for part in parts):
+        return None
+    return ",".join(dict.fromkeys(parts))
+
+
+def dns_default(root: Path) -> str:
+    """The forwarders a blank LAB_DNS_FORWARDERS means on this machine.
+
+    scripts/lib/dns.sh does the detection, so the menu and the stages agree.
+    """
+    env_path = root / "config" / "lab.env"
+    values = parse_env(env_path.read_text(encoding="utf-8", errors="replace")) if env_path.is_file() else {}
+    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+    if "LAB_DNS_FALLBACK" in values:
+        env["LAB_DNS_FALLBACK"] = values["LAB_DNS_FALLBACK"]
+    try:
+        result = subprocess.run(
+            ["bash", "-c", 'source "$1" && lab_dns_detect', "dns", str(root / "scripts" / "lib" / "dns.sh")],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if result.returncode != 0:
+        return ""
+    return dns_forwarders_clean(result.stdout.strip()) or ""
 
 
 def example_defaults(example: Path) -> dict[str, str]:

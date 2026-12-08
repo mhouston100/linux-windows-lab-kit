@@ -37,6 +37,8 @@ Day-to-day control: `HYPERVISOR=libvirt ./scripts/lab-ctl.sh start|stop|status|h
 
 HYD-CM1 boots with SQL Server, Configuration Manager and WSUS held (disabled on the disk by stage 3, see `config/hypervisors/proxmox/hold-services.tsv`). `HYPERVISOR=libvirt ./scripts/lab-ctl.sh restore-services` runs `C:\Windows\Temp\pve-ga\restore-held-services.ps1` in every running guest through the guest agent (`guest-exec`, polled with `guest-exec-status`). It puts back the saved start types and starts the services, database first. Guests with nothing held report "Nothing to restore." It is safe to run again when a service did not start the first time.
 
+`lab-ctl.sh set-dns` sets the DC's DNS forwarders from `LAB_DNS_FORWARDERS` through the guest agent and clears its cache. `start` runs it after the last guest is up. See the Stage 5 notes in the README.
+
 ## Host
 
 Packages: `libvirt`, `qemu-desktop`, `virt-install`, `edk2-ovmf`, `dnsmasq`. This account in group `libvirt`. Nested VT-x should be `Y` if you later run Proxmox as a KVM guest (`/sys/module/kvm_intel/parameters/nested`).

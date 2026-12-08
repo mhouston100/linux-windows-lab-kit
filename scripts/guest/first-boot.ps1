@@ -233,6 +233,30 @@ function Complete-LabDhcp {
     }
 }
 
+# Forward names outside the lab domain to the planted list. The gateway is
+# not up yet on the DC's first boot; that is fine, a forwarder is only tried
+# when a query comes in. lab-ctl.sh start sets the list again later.
+function Set-LabDnsForwarders {
+    $file = Join-Path $Root 'dns-forwarders.txt'
+    if (-not (Test-Path -LiteralPath $file)) {
+        Write-Log 'no dns-forwarders.txt; DNS forwarders left alone'
+        return
+    }
+    $servers = @(Get-Content -LiteralPath $file | ForEach-Object { $_.Trim() } |
+        Where-Object { $_ -match '^\d{1,3}(\.\d{1,3}){3}$' })
+    if ($servers.Count -eq 0) {
+        Write-Log 'dns-forwarders.txt lists no addresses'
+        return
+    }
+    try {
+        Set-DnsServerForwarder -IPAddress $servers -ErrorAction Stop
+        Write-Log ("DNS forwarders {0}" -f ($servers -join ','))
+    }
+    catch {
+        Write-Log ("DNS forwarders not set: {0}" -f $_.Exception.Message)
+    }
+}
+
 function Start-LabToolsInstall {
     $pveOk = 'C:\Windows\Temp\pve-ga\installed.ok'
     $vboxOk = 'C:\Windows\Temp\vbox-ga\installed.ok'
@@ -304,6 +328,7 @@ try {
     if ((Get-LabShortName $name) -eq 'DC1' -and $null -ne $dc) {
         $dns = ($dc.Dns -split ',' | Select-Object -First 1)
         Complete-LabDhcp -ListenAddress $dc.Address -Router '10.0.0.1' -Dns $dns
+        Set-LabDnsForwarders
     }
 
     Set-Content -LiteralPath (Join-Path $Root 'first-boot.ok') -Value (Get-Date -Format 'o') -Encoding UTF8

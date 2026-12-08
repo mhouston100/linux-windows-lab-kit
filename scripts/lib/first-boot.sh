@@ -2,18 +2,24 @@
 # Copies first-boot.ps1 plus guest-network.tsv onto the mounted Windows volume.
 
 FB_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=dns.sh
+source "${FB_LIB}/dns.sh"
 FB_ROOT="${ROOT_DIR:-$(cd "${FB_LIB}/../.." && pwd)}"
 FB_SCRIPT="${FB_ROOT}/scripts/guest/first-boot.ps1"
 FB_NET="${FB_ROOT}/config/guest-network.tsv"
 FB_RUNONCE='powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Temp\lab-kit\first-boot.ps1'
 
 fb_stage_files() {
-  local win="$1"
+  local win="$1" forwarders
   [[ -f "$FB_SCRIPT" ]] || return 1
   [[ -f "$FB_NET" ]] || return 1
+  forwarders="$(lab_dns_forwarders)" || return 1
   mkdir -p "${win}/Temp/lab-kit" || return 1
   cp -a "$FB_SCRIPT" "${win}/Temp/lab-kit/first-boot.ps1" || return 1
   cp -a "$FB_NET" "${win}/Temp/lab-kit/guest-network.tsv" || return 1
+  # first-boot.ps1 sets these on the DC. Every guest gets the file; only the DC reads it.
+  printf '%s\r\n' "${forwarders//,/$'\r\n'}" >"${win}/Temp/lab-kit/dns-forwarders.txt" || return 1
+  log "DNS forwarders planted: ${forwarders}"
 }
 
 # Re-arm RunOnce when the operator asked, when first-boot has never run, or
