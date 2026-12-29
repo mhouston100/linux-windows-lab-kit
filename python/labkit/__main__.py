@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from labkit.config import LabConfig, ensure_saved_defaults, load_config, virtio_iso_block
@@ -167,6 +168,8 @@ def main(argv: list[str] | None = None) -> int:
     if command == "all" or command.startswith("phase"):
         if _plan(config, rebuild, rebuild_all, extra):
             return 1
+        # The snapshot step only takes VMs built after this.
+        extra["LAB_RUN_STARTED"] = datetime.now().astimezone().isoformat(timespec="seconds")
     if command == "all":
         chosen, blocked = stages_to_run(config)
         if blocked:

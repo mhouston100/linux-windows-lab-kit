@@ -109,7 +109,10 @@ hv_delete_vm() {
   log "Deleting VM ${name}"
   # --tpm drops a client's TPM state too, so a rebuild with the same UUID
   # starts with an empty TPM. Older libvirt without --tpm keeps it.
-  lv_virsh undefine "$name" --nvram --tpm >/dev/null 2>&1 || lv_virsh undefine "$name" --nvram >/dev/null
+  # --snapshots-metadata lets a VM with a labkit-clean snapshot go; the
+  # overlay files are removed with the disk.
+  lv_virsh undefine "$name" --nvram --tpm --snapshots-metadata >/dev/null 2>&1 \
+    || lv_virsh undefine "$name" --nvram --snapshots-metadata >/dev/null
 }
 
 # libvirt keeps the disk when a domain is undefined. A rebuild needs a fresh
@@ -123,6 +126,39 @@ hv_delete_vm_disk() {
     log "Deleting disk ${disk}"
     rm -f -- "$disk"
   fi
+  # Overlays from labkit snapshots (see hv_snapshot_take).
+  rm -f -- "${VM_ROOT}/${name}/${name}".labkit-*.qcow2
+}
+
+# --- Snapshots -------------------------------------------------------------------
+# A shut-off VM gets an external disk-only snapshot: the current disk becomes
+# read-only and a new overlay takes the writes. Reverting an external
+# snapshot needs libvirt 9.9 or later.
+
+hv_snapshot_check() {
+  local version major minor
+  version="$(lv_virsh version --daemon 2>/dev/null | awk '/daemon/ {print $NF}')"
+  IFS=. read -r major minor _ <<<"${version:-0.0.0}"
+  if [[ "${major:-0}" -lt 9 || ( "${major:-0}" -eq 9 && "${minor:-0}" -lt 9 ) ]]; then
+    warn "libvirt ${version:-unknown} is older than 9.9. Taking the labkit-clean snapshot may work, but reverting to it may fail."
+  fi
+}
+
+hv_snapshot_has() {
+  lv_virsh snapshot-list "$1" --name 2>/dev/null | grep -qx -- "$2"
+}
+
+hv_snapshot_take() {
+  local name="$1" snap="$2" desc="$3" target
+  target="$(lv_virsh domblklist "$name" --details | awk '$1 == "file" && $2 == "disk" {print $3; exit}')"
+  [[ -n "$target" ]] || die "No disk found on ${name}"
+  lv_virsh snapshot-create-as --domain "$name" --name "$snap" --description "$desc" \
+    --disk-only --atomic \
+    --diskspec "${target},snapshot=external,file=${VM_ROOT}/${name}/${name}.${snap}.qcow2" >/dev/null
+}
+
+hv_snapshot_revert() {
+  lv_virsh snapshot-revert --domain "$1" --snapshotname "$2" >/dev/null
 }
 
 hv_close_lab_media() {

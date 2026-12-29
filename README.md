@@ -190,6 +190,9 @@ The client unattend XML is not applied to a disk yet.
 ./scripts/lab-ctl.sh health
 ./scripts/lab-ctl.sh set-dns        # push LAB_DNS_FORWARDERS and LAB_DHCP_EXCLUDE to the running DC
 ./scripts/lab-ctl.sh exec-ps --vm HYD-CM1 <script.ps1   # run PowerShell in a running guest, elevated
+./scripts/lab-ctl.sh stop --vm HYD-CLIENT1    # start, stop and status also take one VM
+./scripts/lab-ctl.sh revert HYD-CM1           # back to its labkit-clean snapshot
+./scripts/lab-ctl.sh snapshot HYD-CM1         # take labkit-clean now (when it has none)
 ```
 
 `start` boots in the order in `boot-order.tsv` and waits for that backend's guest service. The settle time (90s for the domain controller, then 30s, then 60s) starts when that VM starts. `--no-wait` skips the settle time. It does not skip the guest-service wait. Stop walks the boot order in reverse. `health` checks that each lab VM is registered, has its disk, and is on CorpNet.
@@ -197,6 +200,8 @@ The client unattend XML is not applied to a disk yet.
 DNS: the DC answers for the lab domain and forwards every other name to `LAB_DNS_FORWARDERS` (the **DNS forwarders** field in the menu). Blank means the DNS servers this machine uses (read from systemd-resolved, NetworkManager, or `resolv.conf`, without loopback, link-local, VPN, or CorpNet addresses), then `LAB_DNS_FALLBACK` (`1.1.1.1`). Guests reach them through the gateway's NAT. Stage 3 plants the list and the DC sets it on its first boot. `start` sets it again once every guest is up and clears the DC's cache, so names that failed while the gateway was still down resolve. `set-dns` does the same on demand after the setting changes.
 
 Phase 5 runs health, then a start (with `--no-wait` except on Proxmox), then checks that every server is running and that each member server still trusts the domain. It does not stop the lab. The final state comes from `LAB_FINAL_STATE` at the end of the run.
+
+**Clean snapshots.** At the end of a run, every VM that was built and then checked in that run (stage 5 for servers, stage 7 for clients) gets a `labkit-clean` snapshot: the kit writes `CleanSnapshot` into the guest's `HKLM\SOFTWARE\LabKit`, shuts the VM down, snapshots it, and then starts the lab again unless the final state is off. VMs that already existed and were not rebuilt in that run are left alone. `lab-ctl.sh revert NAME` shuts a VM down and puts it back to that snapshot, then starts it again if it was running. The domain controller is never reverted on its own, because computer accounts made after its snapshot would be lost; rebuild the whole lab instead. Set `LAB_SNAPSHOTS=off` to skip the snapshots. On libvirt the snapshot is an external disk snapshot of the shut-off VM (a `NAME.labkit-clean.qcow2` overlay next to the disk); reverting one needs libvirt 9.9 or later, and the kit warns on an older one. On Proxmox the guest disks' storage has to support snapshots (LVM-thin, ZFS, Ceph, or qcow2).
 
 ### Stage 6 — Cleanup safety, and reset
 

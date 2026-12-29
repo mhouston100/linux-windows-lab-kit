@@ -1145,6 +1145,8 @@ class LabApp(App[int]):
     def _start(self, jobs: list[tuple[Stage, list[str]]]) -> None:
         if self._busy:
             return
+        # The snapshot step only takes VMs built after this.
+        self._run_env.setdefault("LAB_RUN_STARTED", datetime.now().astimezone().isoformat(timespec="seconds"))
         self._busy = True
         self._cancel.clear()
         self._sync_actions()

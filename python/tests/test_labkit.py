@@ -2227,3 +2227,82 @@ class DhcpReservationTests(unittest.TestCase):
             self.assertIn("Recorded 10.0.0.77 for HYD-CLIENT1", after)
             self.assertTrue(after.strip().endswith("10.0.0.77"))
             self.assertNotIn("OTHER", ident.read_text(encoding="utf-8"))
+
+
+class SnapshotTests(unittest.TestCase):
+    def _run(self, root: Path, args: list[str], extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        repo = Path(__file__).resolve().parents[2]
+        bin_dir = root / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        fake = bin_dir / "virsh"
+        fake.write_text(
+            "#!/usr/bin/env bash\n"
+            'echo "$*" >> "$FAKE_VIRSH_LOG"\n'
+            'case "$3" in\n'
+            '  dominfo) [[ "$4" == HYD-DC1 || "$4" == HYD-CM1 ]] && exit 0; exit 1;;\n'
+            '  domstate) [[ "$4" == HYD-DC1 || "$4" == HYD-CM1 ]] && { echo running; exit 0; }; exit 1;;\n'
+            '  snapshot-list) exit 0;;\n'
+            '  version) echo "Running against daemon: 12.10.0"; exit 0;;\n'
+            "esac\nexit 0\n",
+            encoding="utf-8",
+        )
+        fake.chmod(0o755)
+        work = root / "work"
+        (work / "tmp").mkdir(parents=True, exist_ok=True)
+        env_file = root / "lab.env"
+        env_file.write_text(f"HYPERVISOR=libvirt\nLAB_WORK_DIR={work}\nLIBVIRT_URI=test:///fake\n", encoding="utf-8")
+        env = os.environ.copy()
+        env["PATH"] = f"{bin_dir}:{env['PATH']}"
+        env["LAB_ENV_FILE"] = str(env_file)
+        env["LAB_NONINTERACTIVE"] = "1"
+        env["LAB_IDENTITY_FILE"] = str(root / "lab-identity.tsv")
+        env["FAKE_VIRSH_LOG"] = str(root / "virsh.log")
+        for key in list(env):
+            if key.startswith("LAB_CLI_") or key in {"LAB_SNAPSHOTS", "LAB_RUN_STARTED"}:
+                env.pop(key)
+        env.update(extra or {})
+        return subprocess.run(["bash", str(repo / "scripts" / "lab-ctl.sh"), *args],
+                              capture_output=True, text=True, env=env, check=False, timeout=60)
+
+    def test_revert_refuses_the_dc_and_needs_a_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dc = self._run(root, ["revert", "HYD-DC1"])
+            self.assertNotEqual(dc.returncode, 0)
+            self.assertIn("not reverted on its own", dc.stderr)
+            cm = self._run(root, ["revert", "HYD-CM1"])
+            self.assertNotEqual(cm.returncode, 0)
+            self.assertIn("has no labkit-clean snapshot", cm.stderr)
+            other = self._run(root, ["revert", "HYD-GW1"])
+            self.assertIn("does not exist", other.stderr)
+
+    def test_auto_only_takes_vms_checked_in_this_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            builds = root / "work" / "tmp" / "vm-builds.tsv"
+            builds.parent.mkdir(parents=True)
+            builds.write_text(
+                "# name\tbuilt_at\tdomain_generation\tverified_at\tsnapshot\n"
+                "HYD-DC1\t2026-12-01T10:00:00+11:00\tg\t2026-12-01T11:00:00+11:00\t-\n"
+                "HYD-CM1\t2026-12-01T10:00:00+11:00\tg\t-\t-\n",
+                encoding="utf-8",
+            )
+            run = self._run(root, ["snapshot", "--help"])
+            self.assertIn("labkit-clean", run.stdout)
+            auto = subprocess.run(
+                ["bash", str(Path(__file__).resolve().parents[2] / "scripts" / "lab-snapshot.sh"), "auto"],
+                capture_output=True, text=True, check=False, timeout=60,
+                env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "LAB_ENV_FILE": str(root / "lab.env"),
+                     "LAB_NONINTERACTIVE": "1", "FAKE_VIRSH_LOG": str(root / "virsh.log"),
+                     "LAB_RUN_STARTED": "2026-12-29T09:00:00+11:00"},
+            )
+            self.assertEqual(auto.returncode, 0, auto.stderr)
+            self.assertIn("No newly built VMs to snapshot", auto.stdout)
+            off = subprocess.run(
+                ["bash", str(Path(__file__).resolve().parents[2] / "scripts" / "lab-snapshot.sh"), "auto"],
+                capture_output=True, text=True, check=False, timeout=60,
+                env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "LAB_ENV_FILE": str(root / "lab.env"),
+                     "LAB_NONINTERACTIVE": "1", "FAKE_VIRSH_LOG": str(root / "virsh.log"), "LAB_SNAPSHOTS": "off"},
+            )
+            self.assertIn("no labkit-clean snapshots", off.stdout)
+            self.assertNotIn("snapshot-create", (root / "virsh.log").read_text(encoding="utf-8"))

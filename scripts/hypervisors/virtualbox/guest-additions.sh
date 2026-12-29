@@ -171,6 +171,12 @@ ga_prepare_vm() {
     warn "$name is not registered. Skipping Guest Additions setup."
     return 0
   fi
+  # After a snapshot the attached disk is a differencing image the offline
+  # mount cannot open. The snapshot was taken after the Guest Additions ran.
+  if VBoxManage showvminfo "$name" --machinereadable 2>/dev/null | grep -q '^CurrentSnapshotName='; then
+    log "$name has a snapshot. Skipping offline Guest Additions setup."
+    return 0
+  fi
   [[ -n "${LAB_ADMIN_PASSWORD:-}" ]] || die "The kit account password is not set. scripts/lib/config.sh defines it."
   ga_hive_tool
   ga_extract_iso

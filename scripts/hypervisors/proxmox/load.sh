@@ -99,6 +99,50 @@ attach_disk() {
   fi
 }
 
+# --- Snapshots -------------------------------------------------------------------
+# The guest disks' storage must support snapshots (LVM-thin, ZFS, Ceph, or
+# qcow2 on a directory storage).
+
+pve_vmid_of() {
+  local row
+  row="$(pve_guest_row "$1")" || die "No Proxmox vmid for $1"
+  printf '%s\n' "${row%%$'\t'*}"
+}
+
+hv_snapshot_check() {
+  return 0
+}
+
+hv_snapshot_has() {
+  local vmid
+  pve_prepare
+  vmid="$(pve_vmid_of "$1")"
+  pve_call GET "/nodes/$(pve_quote "$PVE_NODE")/qemu/${vmid}/snapshot" || return 1
+  [[ "${PVE_HTTP:-}" == 2* ]] || return 1
+  printf '%s' "$PVE_RESPONSE" | python3 -c 'import json, sys
+names = [s.get("name") for s in json.load(sys.stdin).get("data") or []]
+sys.exit(0 if sys.argv[1] in names else 1)' "$2"
+}
+
+hv_snapshot_take() {
+  local name="$1" snap="$2" desc="$3" vmid body
+  pve_prepare
+  vmid="$(pve_vmid_of "$name")"
+  body="$(pve_form snapname "$snap" description "$desc")"
+  pve_call POST "/nodes/$(pve_quote "$PVE_NODE")/qemu/${vmid}/snapshot" --data "$body"
+  pve_expect POST "/nodes/${PVE_NODE}/qemu/${vmid}/snapshot"
+  pve_follow "$PVE_RESPONSE"
+}
+
+hv_snapshot_revert() {
+  local name="$1" snap="$2" vmid
+  pve_prepare
+  vmid="$(pve_vmid_of "$name")"
+  pve_call POST "/nodes/$(pve_quote "$PVE_NODE")/qemu/${vmid}/snapshot/$(pve_quote "$snap")/rollback"
+  pve_expect POST "/nodes/${PVE_NODE}/qemu/${vmid}/snapshot/${snap}/rollback"
+  pve_follow "$PVE_RESPONSE"
+}
+
 hv_host_memory() {
   pve_prepare
   pve_call GET "/nodes/$(pve_quote "$PVE_NODE")/status"

@@ -30,6 +30,8 @@ Commands:
   restore-services    Turn the services disabled on the disk (hold-services.tsv)
   set-dns             Set the DC's DNS forwarders (LAB_DNS_FORWARDERS), its DHCP exclusions
                       (LAB_DHCP_EXCLUDE), and clear its DNS cache
+  snapshot NAME       Shut NAME down and take its labkit-clean snapshot (lab-snapshot.sh)
+  revert NAME         Put NAME back to its labkit-clean snapshot (not the domain controller)
   exec-ps --vm NAME [--timeout SECONDS]
                       Run the PowerShell on stdin in NAME, elevated. Prints its
                       output and exits with its exit code (default timeout 600s)
@@ -47,7 +49,8 @@ while [[ $# -gt 0 ]]; do
     --vm) EXEC_VM="${2:?}"; shift ;;
     --timeout) EXEC_TIMEOUT="${2:?}"; shift ;;
     -h|--help) usage; exit 0 ;;
-    *) die "Unknown option: $1" ;;
+    -*) die "Unknown option: $1" ;;
+    *) EXEC_VM="$1" ;;
   esac
   shift
 done
@@ -68,6 +71,10 @@ load_boot_order() {
   while IFS=$'\t' read -r name order wait notes || [[ -n "${name:-}" ]]; do
     [[ -z "${name:-}" || "$name" =~ ^# ]] && continue
     [[ "$name" == "name" ]] && continue
+    # start, stop and status take one VM with --vm NAME (or a bare NAME).
+    if [[ -n "$EXEC_VM" && "$name" != "$EXEC_VM" ]]; then
+      continue
+    fi
     # A client that was never built is not part of this lab.
     if lab_vm_optional "$name" && [[ "$(hv_vm_state "$name")" == "missing" ]]; then
       continue

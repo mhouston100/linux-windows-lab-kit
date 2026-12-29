@@ -146,6 +146,22 @@ hv_close_lab_media() {
   done
 }
 
+hv_snapshot_check() {
+  return 0
+}
+
+hv_snapshot_has() {
+  VBoxManage snapshot "$1" list --machinereadable 2>/dev/null | grep -q "^SnapshotName[-0-9]*=\"$2\"\$"
+}
+
+hv_snapshot_take() {
+  VBoxManage snapshot "$1" take "$2" --description "$3" >/dev/null
+}
+
+hv_snapshot_revert() {
+  VBoxManage snapshot "$1" restore "$2" >/dev/null
+}
+
 hv_host_memory() {
   lab_local_memory
 }
