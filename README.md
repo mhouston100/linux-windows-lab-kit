@@ -157,10 +157,12 @@ The kit's disks are Hyper-V VHDX, and the server disks are differencing disks wh
 
 1. `scripts/inventory-disks.sh` records each disk and its parent.
 2. `tools/VhdxFlatten` walks a differencing chain and writes a flat VHDX. A message that the first open could not find a parent is the tool switching to an explicit parent path. Small checkpoint AVHDX files are skipped on purpose.
-3. `qemu-img` converts the flat image to the backend's disk format. VirtualBox uses VDI. libvirt and Proxmox use qcow2. `--format vdi|vmdk|qcow2` overrides that. Each disk logs its start and how many seconds it took. The flat intermediate is removed as soon as its conversion is written.
+3. `qemu-img` converts the flat image to the backend's disk format. VirtualBox uses VDI. libvirt and Proxmox use qcow2. `--format vdi|vmdk|qcow2` overrides that. Each disk logs its start and how many seconds it took. The disk is written as `NAME.qcow2.part` and renamed once complete, so an interrupted run never leaves a half-written disk. The flat intermediate is removed as soon as its conversion is written.
 4. The backend checks that it can open the result.
 
 Only the disks named after a server in `config/topology.tsv` are converted; `ServerParent` itself is only read while its children are flattened. `VhdxFlatten` is built only when its Release binary is missing or older than the tool's sources. Converted files land in `tmp/convert`. Parallel disks runs up to three conversions at once.
+
+Once the stage passes, `scripts/tidy-work.sh` removes the extracted disks that are now converted (see [Tidying the work directory](#tidying-the-work-directory)). Keep the converted disks: rebuilds start from them. If stage 2 later has to convert a disk whose extracted copy is gone, it extracts the kit again first (from the kit ZIP if the archive is gone too).
 
 ### Stage 3 — Create servers
 
@@ -214,7 +216,7 @@ Each server checked in stage 4 that has no `labkit-clean` snapshot yet gets one:
 
 ### Stage 6 — Client disk
 
-When a client is to be built, `scripts/client-disk.sh` extracts `WindowsParent.vhdx` from the kit archive (unzipping the archive again from the kit ZIP if it is gone), converts it, checks it, and removes the extracted VHDX. A converted `WindowsParent` that is already there is kept. With no client to build, nothing is extracted or converted.
+When a client is to be built, `scripts/client-disk.sh` extracts `WindowsParent.vhdx` from the kit archive (unzipping the archive again from the kit ZIP if it is gone), converts it, checks it, and removes the extracted VHDX. A converted `WindowsParent` that is already there is kept. With no client to build, nothing is extracted or converted. The stage ends with `tidy-work.sh`, which removes the kit archive once nothing is left to extract.
 
 ### Stage 7 — Build clients
 
@@ -239,6 +241,21 @@ A client that is not checked by the end of the stage is removed again (VM, disk 
 ### Stage 8 — Snapshot clients
 
 Each client checked in stage 7 that has no `labkit-clean` snapshot yet gets one, shut down, and is started again if it was running. A snapshot that fails fails the stage.
+
+### Tidying the work directory
+
+`scripts/tidy-work.sh` removes work files that can be made again from the kit ZIP, once what was made from them is in place and opens. Stages 2 and 6 run it when they pass; run it by hand at any time, with `--dry-run` to list without removing.
+
+| Removed | When |
+|---------|------|
+| `tmp/convert/*.flat.vhdx`, `tmp/convert/ServerParent.*` | always (leftovers; nothing boots from them) |
+| `tmp/zpaq/<server>/` | that server's converted disk opens |
+| `tmp/zpaq/ServerParent.vhdx` | every server's converted disk opens |
+| `tmp/zpaq/WindowsParent.vhdx` | the converted `WindowsParent` opens |
+| `source/extract/Microsoft365DeviceLabKit.zpaq` (about 32 GB) | all of the above are converted, and the kit ZIP is still at `LAB_ZIP_PATH` |
+| links in `tmp/organized/` | they point at something removed |
+
+The converted disks in `tmp/convert` are kept. VMs are built from them, and on btrfs or XFS the VM disks are block-sharing copies of them, so removing them would free little and make each rebuild convert again. The kit ZIP is never removed. Until a client is built the archive stays, because stage 6 extracts `WindowsParent` from it.
 
 ### Reset, and the cleanup safety check
 
@@ -271,6 +288,7 @@ scripts/build-clients.sh        # stage 7 work: checks, build, first boot, check
 scripts/client-disk.sh          # stage 6 work: extract and convert WindowsParent
 scripts/lab-snapshot.sh         # labkit-clean snapshots (stages 5 and 8), lab-ctl snapshot/revert
 scripts/check-cleanup.sh        # non-destructive check of cleanup-lab.sh's safety gates
+scripts/tidy-work.sh            # remove work files that can be made again (stages 2 and 6)
 scripts/lib/                    # config, checklist, hypervisor loader, first-boot plant
 scripts/hypervisors/<name>/     # create, control, guest tools plant
 scripts/guest/first-boot.ps1    # planted RunOnce: LAN, RRAS, DHCP, then guest tools

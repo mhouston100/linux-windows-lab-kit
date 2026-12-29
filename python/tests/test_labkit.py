@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -2295,6 +2296,95 @@ class DhcpReservationTests(unittest.TestCase):
             self.assertTrue(after.strip().endswith("10.0.0.77"))
             self.assertNotIn("OTHER", ident.read_text(encoding="utf-8"))
 
+
+
+@unittest.skipUnless(shutil.which("qemu-img"), "needs qemu-img")
+class TidyTests(unittest.TestCase):
+    def test_tidy_removes_only_what_can_be_made_again(self) -> None:
+        repo = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            work = root / "work"
+            convert = work / "tmp" / "convert"
+            zpaq = work / "tmp" / "zpaq"
+            extract = work / "source" / "extract"
+            organized = work / "tmp" / "organized" / "disks"
+            for folder in (convert, extract, organized):
+                folder.mkdir(parents=True)
+            for name in ("HYD-DC1", "HYD-GW1", "HYD-CM1"):
+                (zpaq / name / "Virtual Hard Disks").mkdir(parents=True)
+                (zpaq / name / "Virtual Hard Disks" / f"{name}.VHDX").write_bytes(b"x")
+                (organized / f"{name}.VHDX").symlink_to(zpaq / name / "Virtual Hard Disks" / f"{name}.VHDX")
+            (zpaq / "ServerParent.vhdx").write_bytes(b"x")
+            (zpaq / "WindowsParent.vhdx").write_bytes(b"x")
+            archive = extract / "Microsoft365DeviceLabKit.zpaq"
+            archive.write_bytes(b"x")
+            kit = root / "kit.zip"
+            kit.write_bytes(b"zip")
+
+            def qcow(name: str) -> None:
+                subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", str(convert / f"{name}.qcow2"), "1M"], check=True)
+
+            qcow("HYD-DC1")
+            qcow("HYD-GW1")
+            (convert / "HYD-CM1.flat.vhdx").write_bytes(b"x")
+            (convert / "ServerParent.qcow2").write_bytes(b"x")
+            (convert / "conversion-map.tsv").write_text("source\n", encoding="utf-8")
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            (bin_dir / "virsh").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            (bin_dir / "virsh").chmod(0o755)
+            env_file = root / "lab.env"
+            env_file.write_text(f"HYPERVISOR=libvirt\nLAB_WORK_DIR={work}\nLAB_ZIP_PATH={kit}\nLIBVIRT_URI=test:///fake\n",
+                                encoding="utf-8")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("LAB_")}
+            env.update({"PATH": f"{bin_dir}:{os.environ['PATH']}", "LAB_ENV_FILE": str(env_file), "LAB_NONINTERACTIVE": "1"})
+
+            def tidy(*args: str) -> subprocess.CompletedProcess[str]:
+                done = subprocess.run(["bash", str(repo / "scripts" / "tidy-work.sh"), *args],
+                                      capture_output=True, text=True, env=env, check=False, timeout=60)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                return done
+
+            dry = tidy("--dry-run")
+            self.assertIn("Would remove", dry.stdout)
+            self.assertTrue((zpaq / "HYD-DC1").is_dir())
+            tidy()
+            # DC1 and GW1 are converted; CM1 is not, so its source and the parent stay.
+            self.assertFalse((zpaq / "HYD-DC1").exists())
+            self.assertFalse((zpaq / "HYD-GW1").exists())
+            self.assertTrue((zpaq / "HYD-CM1").is_dir())
+            self.assertTrue((zpaq / "ServerParent.vhdx").is_file())
+            self.assertTrue((zpaq / "WindowsParent.vhdx").is_file())
+            self.assertTrue(archive.is_file())
+            self.assertFalse((convert / "HYD-CM1.flat.vhdx").exists())
+            self.assertFalse((convert / "ServerParent.qcow2").exists())
+            self.assertTrue((convert / "conversion-map.tsv").is_file())
+            self.assertFalse((organized / "HYD-DC1.VHDX").is_symlink())
+            self.assertTrue((organized / "HYD-CM1.VHDX").is_symlink())
+            # With the kit ZIP gone the archive is the only copy, so it stays.
+            qcow("HYD-CM1")
+            qcow("WindowsParent")
+            kit.unlink()
+            tidy()
+            self.assertFalse((zpaq / "ServerParent.vhdx").exists())
+            self.assertFalse((zpaq / "WindowsParent.vhdx").exists())
+            self.assertTrue(archive.is_file())
+            kit.write_bytes(b"zip")
+            tidy()
+            self.assertFalse(archive.exists())
+            self.assertTrue(all((convert / f"{n}.qcow2").is_file() for n in ("HYD-DC1", "HYD-GW1", "HYD-CM1", "WindowsParent")))
+            self.assertIn("Nothing to tidy", tidy().stdout)
+
+    def test_stage_two_extracts_again_and_writes_whole_disks_only(self) -> None:
+        repo = Path(__file__).resolve().parents[2]
+        phase2 = (repo / "scripts" / "phase2.sh").read_text(encoding="utf-8")
+        self.assertLess(phase2.index("--step zpaq --force"), phase2.index("inventory-disks.sh\" --no-prompt"))
+        self.assertLess(phase2.index("verify-phase2.sh\""), phase2.index("tidy-work.sh\""))
+        convert = (repo / "scripts" / "convert-disks.sh").read_text(encoding="utf-8")
+        self.assertNotIn('"$src" "$out"', convert)
+        self.assertEqual(convert.count('mv -f -- "$part" "$out"'), 2)
+        self.assertIn("tidy-work.sh", (repo / "scripts" / "phase6.sh").read_text(encoding="utf-8"))
 
 class SnapshotTests(unittest.TestCase):
     def _run(self, root: Path, args: list[str], extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:

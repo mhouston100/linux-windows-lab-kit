@@ -55,6 +55,7 @@ else
   "${SCRIPTS_DIR}/client-disk.sh" --no-prompt
 fi
 "${SCRIPTS_DIR}/verify-phase6.sh"
+"${SCRIPTS_DIR}/tidy-work.sh"
 
 print_checklist
 lab_status_ok

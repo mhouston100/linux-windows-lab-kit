@@ -107,7 +107,7 @@ append_map() {
 
 convert_one() {
   local src="$1" parent="$2" note="$3"
-  local base out flat started elapsed method
+  local base out part flat started elapsed method
   base="$(basename "$src")"
   base="${base%.*}"
   # Normalize extension casing
@@ -144,14 +144,19 @@ convert_one() {
 
   log "Converting: $src"
   started="$(date +%s)"
+  # Written as .part and renamed once complete, so an interrupted run never
+  # leaves a half-written disk that the next run would skip as existing.
+  part="${out}.part"
+  rm -f -- "$part"
 
   if [[ "$note" == qemu-ok ]] || qemu-img info "$src" >/dev/null 2>&1; then
     method="qemu-img"
     if [[ "$PARALLEL" -eq 1 ]]; then
-      qemu-img convert -f vhdx -O "$FORMAT" "$src" "$out"
+      qemu-img convert -f vhdx -O "$FORMAT" "$src" "$part"
     else
-      qemu-img convert -p -f vhdx -O "$FORMAT" "$src" "$out"
+      qemu-img convert -p -f vhdx -O "$FORMAT" "$src" "$part"
     fi
+    mv -f -- "$part" "$out"
     append_map "$src" "-" "$out" "$method"
   else
     [[ -n "$parent" && "$parent" != "-" && -f "$parent" ]] || \
@@ -168,10 +173,11 @@ convert_one() {
     method="flatten+qemu-img"
     "${FLATTEN[@]}" "$src" "$flat" --parent "$parent"
     if [[ "$PARALLEL" -eq 1 ]]; then
-      qemu-img convert -f vhdx -O "$FORMAT" "$flat" "$out"
+      qemu-img convert -f vhdx -O "$FORMAT" "$flat" "$part"
     else
-      qemu-img convert -p -f vhdx -O "$FORMAT" "$flat" "$out"
+      qemu-img convert -p -f vhdx -O "$FORMAT" "$flat" "$part"
     fi
+    mv -f -- "$part" "$out"
     rm -f -- "$flat"
     append_map "$src" "$flat" "$out" "$method"
   fi

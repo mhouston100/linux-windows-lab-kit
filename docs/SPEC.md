@@ -47,14 +47,14 @@ Two tracks. The servers are complete (built, checked, snapshotted) before any cl
 Server track:
 
 1. **Extract** ZIP → ZPAQ (without WindowsParent) → setup → organize — `phase1.sh` / `extract-lab.sh`
-2. **Convert** the server disks (flatten via `tools/VhdxFlatten`) — `phase2.sh`
+2. **Convert** the server disks (flatten via `tools/VhdxFlatten`), then tidy the extracted disks — `phase2.sh` / `tidy-work.sh`
 3. **Create** networks + server VMs; prepare their disks; operator notes — `phase3.sh`
 4. **Start and check** the servers (trust, `VerifiedDate`) — `phase4.sh` / `lab-ctl.sh`
 5. **Snapshot** the servers (`labkit-clean`) — `phase5.sh` / `lab-snapshot.sh`
 
 Client track:
 
-6. **Client disk**: extract and convert WindowsParent when a client is wanted — `phase6.sh` / `client-disk.sh`
+6. **Client disk**: extract and convert WindowsParent when a client is wanted, then tidy the archive — `phase6.sh` / `client-disk.sh`
 7. **Build** the clients: checks first, remove any that fail — `phase7.sh` / `build-clients.sh`
 8. **Snapshot** the clients — `phase8.sh`
 

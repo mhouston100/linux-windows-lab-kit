@@ -33,20 +33,20 @@ while IFS=$'\t' read -r src mid out method; do
   fi
 done <"$map"
 
-printf '  [INFO] converted media checked: %s\n' "$count"
-if (( count < 1 )); then
-  printf '  [FAIL] no converted disks found\n'
-  failed=1
-fi
+printf '  [INFO] converted in this run or listed: %s\n' "$count"
 
-for name in HYD-DC1 HYD-CM1 HYD-GW1; do
-  if compgen -G "${CONVERT_DIR}/${name}.*" >/dev/null; then
-    printf '  [OK]   lab disk present: %s\n' "$name"
+# Each server's converted disk, whether or not this run converted it (after
+# tidy-work.sh the extracted disks are gone and the list above is empty).
+fmt="$(hv_disk_format)"
+while IFS= read -r name; do
+  disk="${CONVERT_DIR}/${name}.${fmt}"
+  if [[ -f "$disk" ]] && hv_verify_disk "$disk" >/dev/null 2>&1; then
+    printf '  [OK]   server disk: %s\n' "$(basename "$disk")"
   else
-    printf '  [FAIL] missing lab disk: %s\n' "$name"
+    printf '  [FAIL] missing server disk: %s\n' "$disk"
     failed=1
   fi
-done
+done < <(lab_server_names)
 
 if [[ "$failed" -ne 0 ]]; then
   die "Phase 2 checkpoint failed"
