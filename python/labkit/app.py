@@ -13,6 +13,7 @@ from textual.containers import Horizontal, HorizontalScroll, Vertical, VerticalS
 from textual.events import MouseUp
 from textual.screen import ModalScreen
 from textual.widget import Widget
+from textual.content import Content
 from textual.widgets import Button, Checkbox, Header, Input, Label, ProgressBar, RichLog, Static
 
 from labkit.clipboard import read_clipboard, write_clipboard
@@ -346,6 +347,30 @@ class SshPrompt(ModalScreen[bool]):
         self.dismiss(True)
 
 
+class LabCheckbox(Checkbox):
+    """A checkbox that reads the same in any terminal: [X] ticked, [ ] not.
+
+    Textual's own box draws an X in both states and tells them apart only by
+    colour, which a 16-colour terminal (common over SSH) flattens.
+    """
+
+    DEFAULT_CSS = """
+    LabCheckbox > .toggle--button,
+    LabCheckbox.-on > .toggle--button,
+    LabCheckbox:ansi > .toggle--button,
+    LabCheckbox:ansi.-on > .toggle--button {
+        background: transparent;
+        color: $foreground;
+        text-style: bold not dim;
+    }
+    """
+
+    @property
+    def _button(self) -> Content:
+        style = self.get_visual_style("toggle--button")
+        return Content.assemble(("[", style), ("X" if self.value else " ", style), ("]", style), " ")
+
+
 class LabApp(App[int]):
     TITLE = "Linux Windows Lab Kit"
     CSS = """
@@ -398,6 +423,9 @@ class LabApp(App[int]):
     ProgressBar { width: 1fr; }
     #actions { height: 3; }
     #actions Button { margin-right: 1; }
+    Screen.low-color Button { background: ansi_bright_black !important; color: ansi_bright_white !important; }
+    Screen.low-color Button.-primary { background: ansi_blue !important; }
+    Screen.low-color Button.-error { background: ansi_red !important; }
     Screen { overflow-y: auto; }
     #log { height: 1fr; min-height: 5; }
     #confirm, #sudo-form, #ssh-form { padding: 1 2; width: 80; height: auto; border: round $accent; background: $surface; }
@@ -454,8 +482,8 @@ class LabApp(App[int]):
                     LabInput(value=self._dns_shown(), id="dns", placeholder="IPv4, comma-separated"),
                     classes="setting",
                 )
-                yield Checkbox("Parallel disks", value=self.cfg.parallel, id="parallel", compact=True)
-                yield Checkbox(
+                yield LabCheckbox("Parallel disks", value=self.cfg.parallel, id="parallel", compact=True)
+                yield LabCheckbox(
                     "Leave lab running after build",
                     value=self.cfg.final_state_on,
                     id="final-state",
@@ -467,7 +495,7 @@ class LabApp(App[int]):
                             yield Label(title)
                             for row in self._vm_rows:
                                 if row.kind == kind:
-                                    yield Checkbox(
+                                    yield LabCheckbox(
                                         self._vm_label(row),
                                         value=False,
                                         id=f"vm-{row.name}",
@@ -478,7 +506,7 @@ class LabApp(App[int]):
                 for stage in STAGES:
                     with Horizontal(classes="stage"):
                         yield Label(f"{stage.number}  {stage.title}", id=f"label-{stage.number}")
-                        yield ProgressBar(total=100, show_eta=False, id=f"bar-{stage.number}")
+                        yield ProgressBar(total=100, show_eta=False, show_percentage=False, id=f"bar-{stage.number}")
                         yield Label("", id=f"meta-{stage.number}", classes="meta")
         with Vertical(id="run-box", classes="panel"):
             with HorizontalScroll(id="actions"):
@@ -530,7 +558,7 @@ class LabApp(App[int]):
         widgets: list[Widget] = list(self._hypervisor_rows(self._hv_fields()))
         if self.cfg.hypervisor == "proxmox":
             widgets.append(
-                Checkbox(
+                LabCheckbox(
                     "Keep uploaded images",
                     value=self.cfg.pve_keep_imports,
                     id="hv-keep-imports",
@@ -560,6 +588,9 @@ class LabApp(App[int]):
             )
 
     def on_mount(self) -> None:
+        # 16 colours: dark button faces would match the terminal background.
+        if (self.console.color_system or "standard") in ("standard", "windows"):
+            self.screen.add_class("low-color")
         self.query_one("#platform-box", Vertical).border_title = "Hypervisor - Choose the platform"
         self.query_one("#hv-settings", Vertical).border_title = _hypervisor_title(self.cfg.hypervisor)
         self.query_one("#lab-settings", Vertical).border_title = "Lab - Edit general lab settings here"

@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import asyncio
 import unittest
 from pathlib import Path
 
@@ -2306,3 +2307,43 @@ class SnapshotTests(unittest.TestCase):
             )
             self.assertIn("no labkit-clean snapshots", off.stdout)
             self.assertNotIn("snapshot-create", (root / "virsh.log").read_text(encoding="utf-8"))
+
+
+class TerminalLookTests(unittest.TestCase):
+    def test_checkbox_shows_brackets_by_state(self) -> None:
+        from labkit.app import LabApp, LabCheckbox
+
+        async def run() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / "config").mkdir()
+                app = LabApp(load_config(root), [])
+                async with app.run_test(size=(110, 60)) as pilot:
+                    await pilot.pause(0.2)
+                    box = app.query_one("#final-state", LabCheckbox)
+                    box.value = True
+                    self.assertEqual(box._button.plain, "[X] ")
+                    box.value = False
+                    self.assertEqual(box._button.plain, "[ ] ")
+
+        asyncio.run(run())
+
+    def test_color_system_is_raised_for_truecolor_terms_over_ssh(self) -> None:
+        from unittest.mock import patch
+
+        from labkit import __main__ as main
+
+        cases = {
+            ("alacritty", ""): "truecolor",
+            ("xterm-ghostty", ""): "truecolor",
+            ("xterm-kitty", ""): "truecolor",
+            ("xterm-256color", ""): None,
+            ("alacritty", "truecolor"): None,
+        }
+        for (term, colorterm), want in cases.items():
+            env = {"TERM": term, "COLORTERM": colorterm}
+            with patch.dict(os.environ, env, clear=False):
+                os.environ.pop("TEXTUAL_COLOR_SYSTEM", None)
+                main._pick_color_system()
+                self.assertEqual(os.environ.get("TEXTUAL_COLOR_SYSTEM"), want, (term, colorterm))
+                os.environ.pop("TEXTUAL_COLOR_SYSTEM", None)

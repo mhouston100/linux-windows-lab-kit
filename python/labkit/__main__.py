@@ -16,6 +16,29 @@ from labkit.vms import load_vms, plan_build, reopen_stages, stages_to_reopen
 ROOT = Path(__file__).resolve().parents[2]
 
 
+# Terminals that draw 24-bit colour but whose TERM does not say so. Over SSH
+# COLORTERM is not passed on, and Rich then falls back to 16 colours.
+_TRUECOLOR_TERMS = ("alacritty", "foot", "ghostty", "kitty", "wezterm", "contour", "rio", "konsole", "-direct")
+
+
+def _pick_color_system() -> None:
+    """Set TEXTUAL_COLOR_SYSTEM before Textual loads, unless it is set already."""
+    if os.environ.get("TEXTUAL_COLOR_SYSTEM") or os.environ.get("COLORTERM", "").lower() in ("truecolor", "24bit"):
+        return
+    term = os.environ.get("TERM", "")
+    if any(name in term for name in _TRUECOLOR_TERMS):
+        os.environ["TEXTUAL_COLOR_SYSTEM"] = "truecolor"
+        return
+    if term.endswith("256color"):
+        return
+    try:
+        colors = int(subprocess.run(["tput", "colors"], capture_output=True, text=True, check=False).stdout.strip() or 0)
+    except (OSError, ValueError):
+        colors = 0
+    if colors >= 256:
+        os.environ["TEXTUAL_COLOR_SYSTEM"] = "256"
+
+
 def _print_status(config: LabConfig) -> int:
     """The marker checklist stays in Bash. This only launches it."""
     env = os.environ.copy()
@@ -153,6 +176,7 @@ def main(argv: list[str] | None = None) -> int:
     if command == "status":
         return _print_status(config)
     if command == "menu":
+        _pick_color_system()
         try:
             from labkit.app import LabApp
         except ImportError:
