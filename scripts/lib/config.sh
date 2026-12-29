@@ -7,6 +7,8 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hypervisor.sh"
 # shellcheck source=dns.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dns.sh"
+# shellcheck source=vms.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/vms.sh"
 
 # Sane defaults for this lab host. --dest replaces the root; source/ and tmp/
 # stay underneath it so a kit never lands in the git repo or on a full /home.
@@ -60,7 +62,7 @@ apply_derived_paths() {
   # vm root: machine folder for the selected hypervisor (definitions + final disks)
   # Phase 3 will create VMs here; keep source/ and tmp/ as siblings.
   export SOURCE_DIR TMP_DIR VM_ROOT LAB_ZIP_PATH GUIDES_ZIP_PATH \
-    HYPERVISOR LAB_PREFIX LAB_NETWORK_NAME LAB_ADMIN_USER LAB_ADMIN_PASSWORD LAB_DOMAIN \
+    HYPERVISOR LAB_PREFIX LAB_NETWORK_NAME LAB_ADMIN_USER LAB_ADMIN_PASSWORD LAB_DOMAIN LAB_FINAL_STATE \
     ZIP_DIR ZPAQ_DIR SETUP_DIR ORG_DIR ORG_DISKS ORG_VMS ORG_TOOLS ORG_META \
     CONVERT_DIR MARKERS_DIR INVENTORY_FILE
 }
@@ -140,6 +142,16 @@ resolve_paths() {
   # then LAB_DNS_FALLBACK. See scripts/lib/dns.sh.
   : "${LAB_DNS_FORWARDERS:=}"
   : "${LAB_DNS_FALLBACK=1.1.1.1}"
+  # State the lab is left in when a run that started it ends: on or off.
+  : "${LAB_FINAL_STATE:=on}"
+  if [[ -n "${LAB_CLI_FINAL_STATE:-}" ]]; then
+    LAB_FINAL_STATE="$LAB_CLI_FINAL_STATE"
+  fi
+  case "${LAB_FINAL_STATE,,}" in
+    on|1|yes|true|running) LAB_FINAL_STATE=on ;;
+    off|0|no|false|stopped) LAB_FINAL_STATE=off ;;
+    *) die "LAB_FINAL_STATE must be on or off, not ${LAB_FINAL_STATE}" ;;
+  esac
   # The kit ships with this account and its credentials cached on every guest.
   # They cannot change, so they are fixed here and lab.env and the environment
   # do not override them. python/labkit/config.py names the same account.

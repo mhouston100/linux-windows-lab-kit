@@ -20,9 +20,8 @@ LAB_TASKS=(
   "phase3.ok|Phase 3 — checkpoint passed"
   "identity.done|Phase 4 — render identity templates"
   "phase4.ok|Phase 4 — checkpoint passed"
-  "lab-started.done|Phase 5 — lab started"
   "lab-health.ok|Phase 5 — health check passed"
-  "lab-stopped.done|Phase 5 — lab stopped"
+  "lab-started.done|Phase 5 — lab started"
   "phase5.ok|Phase 5 — checkpoint passed"
   "phase6.ok|Phase 6 — cleanup safety check passed"
 )

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Phase 5 checkpoint: lab-ctl health + boot-order file; optional start smoke with --no-wait.
+# Phase 5 checkpoint: lab-ctl health, then start the lab in boot order and
+# check that every built VM is running. The lab is left running; the end of
+# the run applies LAB_FINAL_STATE (scripts/lab-finish.sh).
 
 set -euo pipefail
 # shellcheck source=lib/config.sh
@@ -27,32 +29,34 @@ else
   failed=1
 fi
 
-# Quick start/stop smoke (ACPI may be slow on headless Windows — use poweroff path).
-# VirtualBox skips the settle time. Proxmox keeps it: the first start installs the
-# guest agent and restarts the domain controller, and the next guest must not
-# boot while the controller is still coming back.
+# VirtualBox and libvirt skip the settle time here; the guest service wait
+# still runs. Proxmox keeps it: the first start installs the guest agent and
+# restarts the domain controller, and the next guest must not boot while the
+# controller is still coming back.
 start_args=(--no-wait)
 if [[ "${HYPERVISOR:-virtualbox}" == "proxmox" ]]; then
   start_args=()
-  log "Smoke: start all with the settle times, then stop"
+  log "Start: every VM in boot order, with the settle times"
 else
-  log "Smoke: start all (--no-wait) then stop"
+  log "Start: every VM in boot order"
 fi
-if "${SCRIPTS_DIR}/lab-ctl.sh" start ${start_args[@]+"${start_args[@]}"} \
-  && "${SCRIPTS_DIR}/lab-ctl.sh" stop; then
-  printf '  [OK]   start/stop smoke\n'
+if "${SCRIPTS_DIR}/lab-ctl.sh" start ${start_args[@]+"${start_args[@]}"}; then
+  printf '  [OK]   lab started\n'
 else
-  printf '  [FAIL] start/stop smoke\n'
+  printf '  [FAIL] lab start\n'
   failed=1
 fi
 
-# All should be powered off
+# Every VM that exists should now be running. A client that was never built is
+# not an error here.
 while IFS=$'\t' read -r name order wait notes || [[ -n "${name:-}" ]]; do
   [[ -z "${name:-}" || "$name" =~ ^# ]] && continue
   [[ "$name" == "name" ]] && continue
   state="$(hv_vm_state "$name")"
-  if [[ "$state" == "poweroff" || "$state" == "aborted" ]]; then
-    printf '  [OK]   %s off (%s)\n' "$name" "$state"
+  if [[ "$state" == "running" ]]; then
+    printf '  [OK]   %s running\n' "$name"
+  elif [[ "$state" == "missing" ]] && lab_vm_optional "$name"; then
+    printf '  [INFO] %s not built\n' "$name"
   else
     printf '  [FAIL] %s state=%s\n' "$name" "$state"
     failed=1

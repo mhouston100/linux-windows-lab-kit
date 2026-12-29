@@ -35,12 +35,21 @@ STAGES: tuple[Stage, ...] = (
           ("create-vms.done", "phase3.ok"), needs_sudo=True),
     Stage(4, "phase4", "Identity templates", "phase4.ok", "phase3.ok",
           ("identity.done", "phase4.ok")),
-    Stage(5, "phase5", "Start and stop the lab", "phase5.ok", "phase4.ok",
-          ("lab-started.done", "lab-health.ok", "lab-stopped.done", "phase5.ok"),
+    Stage(5, "phase5", "Start and check the lab", "phase5.ok", "phase4.ok",
+          ("lab-started.done", "lab-health.ok", "phase5.ok"),
           needs_sudo=True),
     Stage(6, "phase6", "Cleanup safety check", "phase6.ok", "phase3.ok",
           ("phase6.ok",)),
 )
+
+
+# The last step of a run that reached stage 5: leave the lab in LAB_FINAL_STATE.
+FINISH = Stage(99, "lab-finish", "Final state", "", None, ())
+
+
+def needs_finish(stages: list[Stage]) -> bool:
+    """True when the run starts the lab, so its final state has to be applied."""
+    return any(stage.number >= 5 and stage.number != FINISH.number for stage in stages)
 
 
 def stage_needs_sudo(stage: Stage, hypervisor: str) -> bool:

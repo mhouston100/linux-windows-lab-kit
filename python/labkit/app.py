@@ -40,8 +40,10 @@ from labkit.config import (
 )
 from labkit.runner import run_script, stage_args
 from labkit.stages import (
+    FINISH,
     STAGES,
     Stage,
+    needs_finish,
     next_stage,
     note_progress,
     stage_needs_sudo,
@@ -328,7 +330,7 @@ class LabApp(App[int]):
     #hv-body { height: auto; align: left middle; }
     #hv-fields { width: 1fr; height: auto; }
     #test-connection { margin-left: 1; }
-    #parallel { height: 1; width: auto; margin: 0; }
+    #parallel, #final-state { height: 1; width: auto; margin: 0; }
     #hv-keep-imports { height: 1; width: auto; margin: 0; }
     #stages { height: auto; }
     .stage { height: 1; }
@@ -387,6 +389,12 @@ class LabApp(App[int]):
                     classes="setting",
                 )
                 yield Checkbox("Parallel disks", value=self.cfg.parallel, id="parallel", compact=True)
+                yield Checkbox(
+                    "Leave lab running after build",
+                    value=self.cfg.final_state_on,
+                    id="final-state",
+                    compact=True,
+                )
             with Vertical(id="stages", classes="panel"):
                 for stage in STAGES:
                     with Horizontal(classes="stage"):
@@ -495,6 +503,7 @@ class LabApp(App[int]):
             self.query_one(f"#{button_id}", Button).disabled = self._busy
         self.query_one("#run-next", Button).label = _run_next_label(self.cfg)
         self.query_one("#parallel", Checkbox).disabled = self._busy
+        self.query_one("#final-state", Checkbox).disabled = self._busy
         for field_id in _GENERAL:
             self.query_one(f"#{field_id}", Input).disabled = self._busy
         for name in self.platform_names:
@@ -821,10 +830,15 @@ class LabApp(App[int]):
         self._save_field(event.input.id)
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
-        if self._busy or event.checkbox.id not in {"parallel", "hv-keep-imports"}:
+        if self._busy or event.checkbox.id not in {"parallel", "hv-keep-imports", "final-state"}:
             return
         enabled = bool(event.value)
-        if event.checkbox.id == "parallel":
+        if event.checkbox.id == "final-state":
+            if enabled == self.cfg.final_state_on:
+                return
+            self.cfg.final_state_on = enabled
+            updates = {"LAB_FINAL_STATE": "on" if enabled else "off"}
+        elif event.checkbox.id == "parallel":
             if enabled == self.cfg.parallel:
                 return
             self.cfg.parallel = enabled
@@ -957,6 +971,10 @@ class LabApp(App[int]):
                     ok = "Lab reset. Stages will run again from the start."
                     bad = f"Reset failed (exit {rc})."
                     stopped = "Reset interrupted."
+                elif stage.number == FINISH.number:
+                    ok = "Lab left running." if self.cfg.final_state_on else "Lab stopped."
+                    bad = f"Final state not applied (exit {rc})."
+                    stopped = "Final state interrupted."
                 else:
                     ok = f"Stage {stage.number} finished — {stage.title}."
                     bad = f"Stage {stage.number} failed (exit {rc}) — {stage.title}."
@@ -1005,7 +1023,10 @@ class LabApp(App[int]):
         self._write(f"Starting stage {stage.number} — {stage.title}")
         if stage.number == 3:
             self._write("Stage 3 boots the gateway briefly, then powers it off.")
-        self._start([(stage, stage_args(stage, self.forward, skip_smoke=False, parallel=self.cfg.parallel))])
+        jobs = [(stage, stage_args(stage, self.forward, skip_smoke=False, parallel=self.cfg.parallel))]
+        if needs_finish([stage]):
+            jobs.append((FINISH, stage_args(FINISH, self.forward, skip_smoke=False)))
+        self._start(jobs)
 
     def action_run_all(self) -> None:
         if self._busy or not self._commit_form():
@@ -1028,6 +1049,8 @@ class LabApp(App[int]):
         jobs = [(stage, stage_args(stage, self.forward, skip_smoke=True, parallel=self.cfg.parallel)) for stage in chosen]
         if any(stage.number == 3 for stage, _args in jobs):
             self._write("Stage 3 will not boot a VM. Stage 5 starts the lab.")
+        if needs_finish(chosen):
+            jobs.append((FINISH, stage_args(FINISH, self.forward, skip_smoke=True)))
         self._start(jobs)
 
     def _proxmox_block(self, jobs: list[tuple[Stage, list[str]]]) -> str:

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Phase 5: start the lab in dependency order, check health, then stop it.
+# Phase 5: check health, then start the lab in dependency order and leave it
+# running. The end of the run applies LAB_FINAL_STATE.
 # This really powers VMs on. Day-to-day control is lab-ctl.sh (start/stop/status).
 # Exit 0 when verify-phase5.sh passes.
 
@@ -17,7 +18,7 @@ usage() {
   cat <<EOF
 Usage: phase5.sh [--kit ZIP] [--dest DIR]
 
-Runs verify-phase5.sh (lab-ctl health + start/stop smoke).
+Runs verify-phase5.sh (lab-ctl health, then an ordered start). The lab is left running.
 
 Day-to-day:
   ./scripts/lab-ctl.sh start          # ordered start with waits
@@ -45,7 +46,7 @@ done
 load_config 0
 require_virtio_iso
 log "Phase 5 — Lab control / ordered start-stop"
-log "This step powers the VMs on, then stops them."
+log "This step powers the VMs on and leaves them running."
 print_checklist
 
 cd "$ROOT_DIR"

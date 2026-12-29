@@ -1731,3 +1731,77 @@ class DnsForwarderTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(app._save_field("dns"))
                 self.assertEqual(box.value, "9.9.9.9,1.1.1.1")
                 self.assertIn("LAB_DNS_FORWARDERS=9.9.9.9,1.1.1.1", env.read_text(encoding="utf-8"))
+
+
+class FinalStateTests(unittest.IsolatedAsyncioTestCase):
+    def test_stage_five_starts_the_lab_and_does_not_stop_it(self) -> None:
+        repo = Path(__file__).resolve().parents[2]
+        verify = (repo / "scripts" / "verify-phase5.sh").read_text(encoding="utf-8")
+        self.assertIn('lab-ctl.sh" start', verify)
+        self.assertNotIn('lab-ctl.sh" stop', verify)
+        self.assertNotIn("lab-stopped.done", (repo / "scripts" / "lib" / "status.sh").read_text(encoding="utf-8"))
+
+    def test_setting_defaults_on_and_accepts_on_or_off_only(self) -> None:
+        repo = Path(__file__).resolve().parents[2]
+
+        def resolved(value: str | None, cli: str = "") -> subprocess.CompletedProcess[str]:
+            env = os.environ.copy()
+            env.pop("LAB_FINAL_STATE", None)
+            if value is not None:
+                env["LAB_FINAL_STATE"] = value
+            if cli:
+                env["LAB_CLI_FINAL_STATE"] = cli
+            return subprocess.run(
+                ["bash", "-c", f'source "{repo}/scripts/lib/config.sh"; resolve_paths 0 >/dev/null; printf %s "$LAB_FINAL_STATE"'],
+                capture_output=True, text=True, env=env, check=False,
+            )
+
+        self.assertEqual(resolved(None).stdout, "on")
+        self.assertEqual(resolved("no").stdout, "off")
+        self.assertEqual(resolved("off", cli="on").stdout, "on")
+        bad = resolved("maybe")
+        self.assertNotEqual(bad.returncode, 0)
+        self.assertIn("on or off", bad.stderr)
+
+    async def test_checkbox_saves_off_and_run_next_ends_with_the_final_step(self) -> None:
+        from textual.widgets import Checkbox
+
+        from labkit import app as app_module
+        from labkit.app import LabApp
+
+        calls: list[str] = []
+
+        def fake_run(config, script, args, on_line, cancelled, extra_env=None) -> int:
+            calls.append(Path(script).name)
+            return 0
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config_dir = root / "config"
+            config_dir.mkdir()
+            env = config_dir / "lab.env"
+            iso = root / "virtio-win.iso"
+            iso.write_bytes(b"iso")
+            # libvirt: stage 5 mounts nothing, so no sudo prompt.
+            env.write_text(f"LAB_DOMAIN=Corp\nHYPERVISOR=libvirt\nLIBVIRT_VIRTIO_ISO={iso}\n", encoding="utf-8")
+            (config_dir / "lab.env.example").write_text("LAB_DOMAIN=Corp\n", encoding="utf-8")
+            loaded = load_config(root, dest=str(root / "dest"))
+            loaded.markers_dir.mkdir(parents=True)
+            for number in range(1, 5):
+                (loaded.markers_dir / f"phase{number}.ok").write_text("ok\n", encoding="utf-8")
+            original = app_module.run_script
+            app_module.run_script = fake_run
+            try:
+                app = LabApp(loaded, [])
+                async with app.run_test(size=(110, 40)) as pilot:
+                    box = app.query_one("#final-state", Checkbox)
+                    self.assertTrue(box.value)
+                    box.value = False
+                    await pilot.pause(0.2)
+                    self.assertFalse(app.cfg.final_state_on)
+                    self.assertIn("LAB_FINAL_STATE=off", env.read_text(encoding="utf-8"))
+                    await pilot.click("#run-next")
+                    await pilot.pause(0.5)
+            finally:
+                app_module.run_script = original
+            self.assertEqual(calls, ["phase5.sh", "lab-finish.sh"])

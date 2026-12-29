@@ -45,7 +45,7 @@ Client VMs (domain-joined and workgroup Windows 11 machines built from `WindowsP
 | `c` | Reset this lab, after you confirm |
 | `q` | Leave the menu |
 
-The screen is a stack of titled boxes. Hypervisor choice is first, with VirtualBox in the first spot. The next box is that platform's settings. Under it are the lab settings: kit, work directory, domain, account, password, and Parallel disks. Fields you can change are text boxes. Fields you cannot change are plain text. Parallel disks is on unless you turn it off. It converts independent server disks at the same time. The machines still boot one after another. Leaving a field writes `config/lab.env`. A blank password keeps the current one, and the password is never shown. Progress for each stage stays on the screen, with Run all, Run next, Reset, and Quit underneath, then the live log. While a stage is running, the settings stay as they were when the stage started. The same lines are appended to `tmp/lab.log` under the work directory (default `/virtualmachines/tmp/lab.log`). That file stays when you quit and when you reset the lab. Interrupt a running stage and the menu comes back; the stage's marker is left unset, so the next run retries it.
+The screen is a stack of titled boxes. Hypervisor choice is first, with VirtualBox in the first spot. The next box is that platform's settings. Under it are the lab settings: kit, work directory, domain, account, password, Parallel disks, and Leave lab running after build. Fields you can change are text boxes. Fields you cannot change are plain text. Parallel disks is on unless you turn it off. It converts independent server disks at the same time. The machines still boot one after another. Leave lab running after build is on by default; clear it to have the run stop the lab when it finishes (`LAB_FINAL_STATE=off`). Leaving a field writes `config/lab.env`. A blank password keeps the current one, and the password is never shown. Progress for each stage stays on the screen, with Run all, Run next, Reset, and Quit underneath, then the live log. While a stage is running, the settings stay as they were when the stage started. The same lines are appended to `tmp/lab.log` under the work directory (default `/virtualmachines/tmp/lab.log`). That file stays when you quit and when you reset the lab. Interrupt a running stage and the menu comes back; the stage's marker is left unset, so the next run retries it.
 
 The menu asks for sudo only when a stage mounts a guest disk here (VirtualBox stages 3 and 5; Proxmox and libvirt stage 3). Stage 3 plants `scripts/guest/first-boot.ps1` plus the guest tools. On first logon that script sets CorpNet addresses, RRAS NAT on the gateway, and DHCP options on the DC (`config/guest-network.tsv`), then installs Guest Additions or qemu-ga.
 
@@ -59,7 +59,7 @@ From a shell without a terminal, `./scripts/lab.sh` prints the checklist and exi
 ./scripts/lab.sh status
 ```
 
-`phaseN` uses the same dependency rules and exits 1 when the stage is blocked or the script fails. `all` walks stages 1–6, skips stages that already passed, and stops on the first failure. Stage 5 powers the VMs on and then off. Stage 6 only checks that cleanup refuses to delete anything; it does not delete the lab.
+`phaseN` uses the same dependency rules and exits 1 when the stage is blocked or the script fails. `all` walks stages 1–6, skips stages that already passed, and stops on the first failure. Stage 5 powers the VMs on and leaves them running. A run that reaches stage 5 ends with `scripts/lab-finish.sh`, which applies `LAB_FINAL_STATE`: `on` (the default) leaves the lab running, `off` stops it. `--leave-off` or `--leave-running` overrides the setting for one run. Stage 6 only checks that cleanup refuses to delete anything; it does not delete the lab.
 
 Finished steps record a timestamp under `TMP_DIR/.markers`. The next run skips a step while its marker exists, even if you removed the files by hand. `--force` ignores the markers and runs the step again.
 
@@ -158,7 +158,7 @@ This stage writes operator files. It does not rebuild the servers.
 
 The client unattend XML is not applied to a disk yet.
 
-### Stage 5 — Start and stop
+### Stage 5 — Start and check
 
 `scripts/lab-ctl.sh` is the runtime control for the selected hypervisor.
 
@@ -175,7 +175,7 @@ The client unattend XML is not applied to a disk yet.
 
 DNS: the DC answers for the lab domain and forwards every other name to `LAB_DNS_FORWARDERS` (the **DNS forwarders** field in the menu). Blank means the DNS servers this machine uses (read from systemd-resolved, NetworkManager, or `resolv.conf`, without loopback, link-local, VPN, or CorpNet addresses), then `LAB_DNS_FALLBACK` (`1.1.1.1`). Guests reach them through the gateway's NAT. Stage 3 plants the list and the DC sets it on its first boot. `start` sets it again once every guest is up and clears the DC's cache, so names that failed while the gateway was still down resolve. `set-dns` does the same on demand after the setting changes.
 
-Phase 5 runs health, a start with `--no-wait`, and a stop, then checks that the three servers are powered off.
+Phase 5 runs health, then a start (with `--no-wait` except on Proxmox), then checks that every server is running. It does not stop the lab. The final state comes from `LAB_FINAL_STATE` at the end of the run.
 
 ### Stage 6 — Cleanup safety, and reset
 

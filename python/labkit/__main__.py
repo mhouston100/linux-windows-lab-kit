@@ -9,7 +9,7 @@ from pathlib import Path
 
 from labkit.config import LabConfig, ensure_saved_defaults, load_config, virtio_iso_block
 from labkit.runner import run_script, stage_args
-from labkit.stages import STAGES, marker_present, stage_by_number, stages_to_run
+from labkit.stages import FINISH, STAGES, marker_present, needs_finish, stage_by_number, stages_to_run
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -38,7 +38,7 @@ exit 1
     return result.returncode
 
 
-def _run_blocking(config: LabConfig, jobs: list, forward: list[str]) -> int:
+def _run_blocking(config: LabConfig, jobs: list, forward: list[str], extra: dict[str, str] | None = None) -> int:
     blocked = virtio_iso_block(config)
     if blocked:
         print(blocked, file=sys.stderr)
@@ -48,9 +48,12 @@ def _run_blocking(config: LabConfig, jobs: list, forward: list[str]) -> int:
         print(line, flush=True)
 
     for stage, args in jobs:
-        print(f"Starting stage {stage.number} — {stage.title}", flush=True)
+        if stage.number == FINISH.number:
+            print("Applying the final state", flush=True)
+        else:
+            print(f"Starting stage {stage.number} — {stage.title}", flush=True)
         script = config.root / "scripts" / f"{stage.script}.sh"
-        rc = run_script(config, script, args, on_line, lambda: False)
+        rc = run_script(config, script, args, on_line, lambda: False, extra or None)
         if rc != 0:
             print(f"status: failed (exit {rc})", file=sys.stderr)
             return rc
@@ -62,6 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     kit: str | None = None
     dest: str | None = None
     forward: list[str] = []
+    extra: dict[str, str] = {}
     command = ""
     index = 0
     while index < len(args):
@@ -74,10 +78,15 @@ def main(argv: list[str] | None = None) -> int:
             dest = args[index + 1]
             index += 2
             continue
+        if item in {"--leave-off", "--leave-running"}:
+            extra["LAB_CLI_FINAL_STATE"] = "off" if item == "--leave-off" else "on"
+            index += 1
+            continue
         if item in {"-h", "--help"}:
             print(
-                "Usage: lab.sh [--kit ZIP] [--dest DIR] [menu|status|phase1|...|phase6|all]\n"
-                "The menu is the Textual screen. Stages still run the Bash scripts."
+                "Usage: lab.sh [--kit ZIP] [--dest DIR] [--leave-off|--leave-running] [menu|status|phase1|...|phase7|all]\n"
+                "The menu is the Textual screen. Stages still run the Bash scripts.\n"
+                "A run that starts the lab ends in LAB_FINAL_STATE (on by default); --leave-off stops it."
             )
             return 0
         if item in {"menu", "status", "all"} or (item.startswith("phase") and item[5:].isdigit()):
@@ -119,7 +128,9 @@ def main(argv: list[str] | None = None) -> int:
             print("Run all finished.")
             return 0
         jobs = [(stage, stage_args(stage, forward, skip_smoke=True, parallel=config.parallel)) for stage in chosen]
-        rc = _run_blocking(config, jobs, forward)
+        if needs_finish(chosen):
+            jobs.append((FINISH, stage_args(FINISH, forward, skip_smoke=True)))
+        rc = _run_blocking(config, jobs, forward, extra)
         if rc == 0 and all(marker_present(config, stage.checkpoint) for stage in STAGES):
             print("status: ok (exit 0)")
         return rc
@@ -129,7 +140,10 @@ def main(argv: list[str] | None = None) -> int:
     if reason:
         print(reason, file=sys.stderr)
         return 1
-    return _run_blocking(config, [(stage, stage_args(stage, forward, skip_smoke=False, parallel=config.parallel))], forward)
+    jobs = [(stage, stage_args(stage, forward, skip_smoke=False, parallel=config.parallel))]
+    if needs_finish([stage]):
+        jobs.append((FINISH, stage_args(FINISH, forward, skip_smoke=False)))
+    return _run_blocking(config, jobs, forward, extra)
 
 
 if __name__ == "__main__":

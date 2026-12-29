@@ -60,6 +60,8 @@ class LabConfig:
     libvirt_virtio_iso: str = ""
     # LAB_DNS_FORWARDERS as saved. Blank means the detected default (dns_default).
     dns_forwarders: str = ""
+    # LAB_FINAL_STATE: leave the lab running (on) or stopped (off) when a run ends.
+    final_state_on: bool = True
 
     @property
     def markers_dir(self) -> Path:
@@ -179,6 +181,7 @@ def load_config(root: Path, kit: str | None = None, dest: str | None = None) -> 
         libvirt_uri=values.get("LIBVIRT_URI") or "qemu:///system",
         libvirt_virtio_iso=values.get("LIBVIRT_VIRTIO_ISO") or values.get("PVE_VIRTIO_ISO") or "",
         dns_forwarders=values.get("LAB_DNS_FORWARDERS") or "",
+        final_state_on=_flag(values.get("LAB_FINAL_STATE"), default=True),
     )
 
 

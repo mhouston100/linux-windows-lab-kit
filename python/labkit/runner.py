@@ -114,6 +114,8 @@ def run_script(
 
 
 def stage_args(stage: Stage, forward: list[str], skip_smoke: bool, parallel: bool = True) -> list[str]:
+    if stage.script == "lab-finish":
+        return ["--no-prompt"]
     args = ["--no-prompt", *forward]
     if skip_smoke and stage.number == 3 and "--no-smoke" not in args:
         args.append("--no-smoke")
