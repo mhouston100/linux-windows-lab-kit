@@ -74,24 +74,16 @@ lab_client_settings() {
 }
 
 # Write the client's answer file and settings into its mounted Windows
-# directory $2, and keep BitLocker device encryption from encrypting the disk
-# on first boot (the kit services disks offline later). Only while the
-# client's build is pending: a client disk that has booted is never changed.
+# directory $2. The answer file also keeps BitLocker device encryption off
+# (specialize pass), so the kit can still service the disk offline. Only while
+# the client's build is pending: a client disk that has booted is never changed.
 lab_client_plant_mounted() {
-  local name="$1" win="$2" system
+  local name="$1" win="$2"
   lab_is_client "$name" || return 0
   lab_build_pending "$name" || return 0
   mkdir -p "${win}/Panther" "${win}/Temp/lab-kit" || return 1
   lab_client_unattend "$name" >"${win}/Panther/unattend.xml" || return 1
   lab_client_settings "$name" >"${win}/Temp/lab-kit/client.txt" || return 1
-  system="$(find "$win" -maxdepth 4 -type f -ipath '*/system32/config/SYSTEM' -print -quit)"
-  if [[ -z "$system" ]]; then
-    warn "SYSTEM hive not found on ${name}"
-    return 1
-  fi
-  ga_hive_tool
-  ga_hive_record 'CurrentControlSet\Control\BitLocker' 'PreventDeviceEncryption' dword '1' \
-    | dotnet "$GA_HIVE_TOOL" "$system" || return 1
   log "Answer file and client settings written into ${name} ($(lab_client_kind "$name") client $(lab_client_computer_name "$name"))"
 }
 

@@ -59,7 +59,7 @@ ga_hive_tool() {
   GA_HIVE_TOOL=""
   proj="${ROOT_DIR}/tools/HiveSet/HiveSet.csproj"
   dll="${ROOT_DIR}/tools/HiveSet/bin/Release/net10.0/HiveSet.dll"
-  if [[ ! -f "$dll" ]]; then
+  if [[ ! -f "$dll" || "${ROOT_DIR}/tools/HiveSet/Program.cs" -nt "$dll" || "$proj" -nt "$dll" ]]; then
     log "Building offline registry editor"
     dotnet build "$proj" -c Release -v q || die "HiveSet build failed"
   fi

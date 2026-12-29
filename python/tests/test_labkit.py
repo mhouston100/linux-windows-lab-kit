@@ -1860,15 +1860,18 @@ class IdentityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             run = self._bash(root, 'lab_build_prepare HYD-DC1:1 HYD-GW1:2; '
-                                   'lab_tattoo_records HYD-GW1 Gateway; echo ---; '
+                                   'lab_tattoo_lines HYD-GW1 Gateway; echo ---; '
                                    'lab_system_records HYD-GW1; echo ---; lab_system_records HYD-DC1; echo ---; '
                                    'lab_vm_description HYD-GW1 Gateway')
             self.assertEqual(run.returncode, 0, run.stderr)
             tattoo, member, dc, desc = run.stdout.split("---\n")
-            self.assertIn("LabKit|VMName|sz|HYD-GW1", tattoo)
-            self.assertIn("LabKit|Role|sz|Gateway", tattoo)
-            self.assertRegex(tattoo, r"LabKit\|BuildDate\|sz\|\d{4}-\d\d-\d\dT")
-            self.assertRegex(tattoo, r"LabKit\|Mac2\|sz\|52:54:00")
+            self.assertIn("VMName=HYD-GW1\n", tattoo)
+            self.assertIn("Role=Gateway\n", tattoo)
+            self.assertRegex(tattoo, r"BuildDate=\d{4}-\d\d-\d\dT")
+            self.assertRegex(tattoo, r"Mac2=52:54:00")
+            # HiveSet cannot create keys on Linux: offline records must only
+            # name keys Windows ships with.
+            self.assertNotIn("LabKit", member + dc)
             self.assertIn("fDenyTSConnections|dword|0", member)
             self.assertIn("DisablePasswordChange|dword|1", member)
             self.assertIn("fDenyTSConnections|dword|0", dc)
@@ -2164,7 +2167,9 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertIn("<ComputerName>CLIENT3</ComputerName>", (win / "Panther" / "unattend.xml").read_text())
             self.assertIn("kind=workgroup", (win / "Temp" / "lab-kit" / "client.txt").read_text())
-            self.assertIn("PreventDeviceEncryption|dword|1", (root / "tmp" / "hive.log").read_text())
+            # Set by the answer file: HiveSet cannot create keys offline.
+            self.assertIn("PreventDeviceEncryption /t REG_DWORD /d 1", (win / "Panther" / "unattend.xml").read_text())
+            self.assertFalse((root / "tmp" / "hive.log").exists())
 
     def test_memory_check_fails_warns_or_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

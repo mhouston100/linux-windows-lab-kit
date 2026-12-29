@@ -306,6 +306,28 @@ function Enable-LabRemoteDesktop {
     }
 }
 
+# build-info.txt (Name=value lines) is planted with each build. Its values go
+# into HKLM\SOFTWARE\LabKit, which the offline plant cannot create.
+function Write-LabBuildInfo {
+    $file = Join-Path $Root 'build-info.txt'
+    if (-not (Test-Path -LiteralPath $file)) {
+        return
+    }
+    try {
+        $key = 'HKLM:\SOFTWARE\LabKit'
+        New-Item -Path $key -Force | Out-Null
+        foreach ($line in Get-Content -LiteralPath $file) {
+            $at = $line.IndexOf('=')
+            if ($at -lt 1) { continue }
+            Set-ItemProperty -Path $key -Name $line.Substring(0, $at) -Value $line.Substring($at + 1) -Type String
+        }
+        Write-Log 'build info written to HKLM\SOFTWARE\LabKit'
+    }
+    catch {
+        Write-Log ("build info: {0}" -f $_.Exception.Message)
+    }
+}
+
 # client.txt is planted on client disks only: kind=domain|workgroup, dc=,
 # and for a domain client domain=, netbios=, user=, password=.
 function Read-LabClient {
@@ -427,6 +449,8 @@ try {
         Write-Log ("elevate exit {0}" -f $code)
         exit $code
     }
+
+    Write-LabBuildInfo
 
     $name = $env:COMPUTERNAME
     $rows = @(Read-GuestNetwork | Where-Object { Test-LabGuestName $_.Guest $name })

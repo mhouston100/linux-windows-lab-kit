@@ -297,22 +297,26 @@ lab_vm_description() {
 }
 
 # HiveSet records for HKLM\SOFTWARE\LabKit on VM $1 with role $2.
-lab_tattoo_records() {
-  local name="$1" role="$2" key='LabKit' built gen
+# Build info for HKLM\SOFTWARE\LabKit, one "Name=value" line each (CRLF).
+# HiveSet cannot create the LabKit key offline, so first-boot.ps1 writes these
+# values from C:\Windows\Temp\lab-kit\build-info.txt on the first boot.
+lab_tattoo_lines() {
+  local name="$1" role="$2" built gen
   lab_identity_load "$name" || return 1
   built="$(lab_build_field "$name" 2)" || return 1
   gen="$(lab_build_field "$name" 3)" || return 1
-  ga_hive_record "$key" 'BuildDate' sz "$built"
-  ga_hive_record "$key" 'KitCommit' sz "$(lab_kit_commit)"
-  ga_hive_record "$key" 'KitZip' sz "$(basename "${LAB_ZIP_PATH:-unknown}")"
-  ga_hive_record "$key" 'Role' sz "$role"
-  ga_hive_record "$key" 'LabPrefix' sz "${LAB_PREFIX:-}"
-  ga_hive_record "$key" 'VMName' sz "$name"
-  ga_hive_record "$key" 'Hypervisor' sz "${HYPERVISOR:-}"
-  ga_hive_record "$key" 'SmbiosUuid' sz "$ID_UUID"
-  ga_hive_record "$key" 'Mac1' sz "$ID_MAC1"
-  ga_hive_record "$key" 'Mac2' sz "$ID_MAC2"
-  ga_hive_record "$key" 'DomainGeneration' sz "$gen"
+  printf '%s=%s\r\n' \
+    BuildDate "$built" \
+    KitCommit "$(lab_kit_commit)" \
+    KitZip "$(basename "${LAB_ZIP_PATH:-unknown}")" \
+    Role "$role" \
+    LabPrefix "${LAB_PREFIX:-}" \
+    VMName "$name" \
+    Hypervisor "${HYPERVISOR:-}" \
+    SmbiosUuid "$ID_UUID" \
+    Mac1 "$ID_MAC1" \
+    Mac2 "$ID_MAC2" \
+    DomainGeneration "$gen"
 }
 
 # SYSTEM hive records every built VM gets: Remote Desktop on, with the default
@@ -330,17 +334,17 @@ lab_system_records() {
 # Write the build settings for VM $1 into its mounted Windows directory $2,
 # when its build is pending. Nothing to do otherwise.
 lab_build_settings_mounted() {
-  local name="$1" win="$2" role software system
+  local name="$1" win="$2" role system
   lab_build_pending "$name" || return 0
-  software="$(find "$win" -maxdepth 4 -type f -ipath '*/system32/config/SOFTWARE' -print -quit)"
   system="$(find "$win" -maxdepth 4 -type f -ipath '*/system32/config/SYSTEM' -print -quit)"
-  if [[ -z "$software" || -z "$system" ]]; then
-    warn "SOFTWARE or SYSTEM hive not found on ${name}"
+  if [[ -z "$system" ]]; then
+    warn "SYSTEM hive not found on ${name}"
     return 1
   fi
   role="$(lab_vm_role "$name")"
+  mkdir -p -- "${win}/Temp/lab-kit" || return 1
+  lab_tattoo_lines "$name" "$role" >"${win}/Temp/lab-kit/build-info.txt" || return 1
   ga_hive_tool
-  lab_tattoo_records "$name" "$role" | dotnet "$GA_HIVE_TOOL" "$software" || return 1
   lab_system_records "$name" | dotnet "$GA_HIVE_TOOL" "$system" || return 1
   rm -f -- "$(lab_build_pending_file "$name")"
   log "Build info, Remote Desktop and machine password setting written into ${name}"

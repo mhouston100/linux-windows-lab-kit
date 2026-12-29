@@ -89,12 +89,13 @@ static int Apply(RegistryHive hive, Stream input)
         {
             key = $"ControlSet{CurrentControlSet(hive):000}" + key.Substring("CurrentControlSet".Length);
         }
-        // A missing key would update a Windows security descriptor, and that
-        // API does not exist on Linux. The lab keys are already in the hive.
-        var node = hive.Root.CreateSubKey(key);
+        // Creating a key makes DiscUtils copy the parent's security
+        // descriptor through Windows-only ACL classes, which throw on Linux.
+        // Only keys Windows already has can be written.
+        var node = hive.Root.OpenSubKey(key);
         if (node == null)
         {
-            Console.Error.WriteLine("cannot create registry key");
+            Console.Error.WriteLine($"registry key {key} is not in the hive; HiveSet writes only keys that exist");
             return 1;
         }
         if (type == "sz")
@@ -389,6 +390,22 @@ static int SelfTest()
             || !IsDword(win.GetValue("AutoLogonCount"), 1))
         {
             Console.Error.WriteLine("hive self-test failed");
+            return 1;
+        }
+    }
+
+    using (var stream = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+    using (var hive = new RegistryHive(stream))
+    {
+        var missing = new MemoryStream();
+        WriteField(missing, @"LabKit");
+        WriteField(missing, "BuildDate");
+        WriteField(missing, "sz");
+        WriteField(missing, "x");
+        missing.Position = 0;
+        if (Apply(hive, missing) == 0)
+        {
+            Console.Error.WriteLine("hive self-test failed: a missing key was accepted");
             return 1;
         }
     }
