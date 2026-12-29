@@ -243,6 +243,7 @@ cmd_set_dns() {
   set -e
   rm -f "$pwfile"
   [[ -n "$out" ]] && log "${LAB_DC}: ${out//$'\n'/ }"
+  lab_dhcp_record_leases "$out"
   return "$rc"
 }
 cmd_exec_ps() {

@@ -228,6 +228,7 @@ cmd_set_dns() {
   rc=$?
   set -e
   [[ -n "$out" ]] && log "${LAB_DC}: ${out//$'\n'/ }"
+  lab_dhcp_record_leases "$out"
   return "$rc"
 }
 

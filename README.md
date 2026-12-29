@@ -161,6 +161,8 @@ The same build line (date, kit commit, UUID, MACs) is added to the VM's descript
 
 **Rebuilding.** A rebuilt VM is deleted with its own disk, then built again from the converted kit disk with the same UUID and MACs. A rebuilt server keeps its computer account in the domain. Its kit disk may carry an older machine password than the domain has, so stage 5 checks the domain trust of every running member server and repairs it with the lab account (`Test-ComputerSecureChannel -Repair`). On VirtualBox that check logs on as the lab account, so a server whose trust is already broken has to be repaired by hand. The domain controller is only rebuilt with the whole lab.
 
+**DHCP reservations.** Every lab VM that takes its CorpNet address from DHCP (HYD-CM1 and the clients) gets a reservation on HYD-DC1 for its recorded MAC. The first time such a VM has a lease, `lab-ctl.sh start` (or `set-dns`) reserves that address and records it in the `ip` column of `config/lab-identity.tsv`. After that each start re-creates any reservation that is missing, so a rebuilt VM gets its old address back and a rebuilt domain controller gets every reservation back. Clear a VM's `ip` to let it take a new address.
+
 **DHCP exclusion.** The domain controller's DHCP scope never hands out the addresses in `LAB_DHCP_EXCLUDE` (default `10.0.0.250`, the usual host address on CorpNet for SSH tunnels). First boot adds the exclusion, and `lab-ctl.sh start` and `set-dns` add it again if it is missing. The kit does not put that address on the host.
 
 ### Stage 4 — Identity templates

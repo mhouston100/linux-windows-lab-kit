@@ -2192,3 +2192,38 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(plan.build, ["HYD-CLIENT2"])
         self.assertFalse(plan.servers)
         self.assertEqual([stage.number for stage in stages_to_reopen(plan)], [7])
+
+
+class DhcpReservationTests(unittest.TestCase):
+    def test_reservations_cover_dhcp_guests_and_record_leases(self) -> None:
+        repo = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ident = root / "lab-identity.tsv"
+            ident.write_text(
+                "# name\tuuid\tmac1\tmac2\tip\n"
+                "HYD-DC1\t11111111-1111-4111-8111-111111111111\t52:54:00:00:00:01\t-\t-\n"
+                "HYD-GW1\t22222222-2222-4222-8222-222222222222\t52:54:00:00:00:02\t52:54:00:00:00:03\t-\n"
+                "HYD-CM1\t33333333-3333-4333-8333-333333333333\t52:54:00:00:00:04\t-\t10.0.0.60\n"
+                "HYD-CLIENT1\t44444444-4444-4444-8444-444444444444\t52:54:00:00:00:05\t-\t-\n",
+                encoding="utf-8",
+            )
+            script = (
+                f'set -euo pipefail; source "{repo}/scripts/lib/config.sh"; '
+                f'export LAB_IDENTITY_FILE="{ident}" LAB_PREFIX=HYD; '
+                'lab_dhcp_guests; echo ---; lab_dhcp_reservations_ps; echo; echo ---; '
+                "lab_dhcp_record_leases $'DNS forwarders: 1.1.1.1\\nLEASE HYD-CLIENT1 10.0.0.77\\r\\nLEASE OTHER 10.0.0.9'; "
+                "lab_identity_row HYD-CLIENT1"
+            )
+            run = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            guests, ps, after = run.stdout.split("---\n")
+            self.assertEqual(guests.split("\n")[:2], ["HYD-CM1 52:54:00:00:00:04 10.0.0.60", "HYD-CLIENT1 52:54:00:00:00:05 -"])
+            self.assertNotIn("HYD-DC1", guests)
+            self.assertNotIn("HYD-GW1", guests)
+            self.assertIn("m='52-54-00-00-00-04';ip='10.0.0.60'", ps)
+            self.assertIn("v='HYD-CLIENT1';n='CLIENT1'", ps)
+            self.assertIn("Add-DhcpServerv4Reservation", ps)
+            self.assertIn("Recorded 10.0.0.77 for HYD-CLIENT1", after)
+            self.assertTrue(after.strip().endswith("10.0.0.77"))
+            self.assertNotIn("OTHER", ident.read_text(encoding="utf-8"))
