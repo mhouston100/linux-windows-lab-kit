@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # libvirt: build the client VMs named on the command line from the
 # generalized WindowsParent image. Each client is a qcow2 child of one shared
-# read-only copy of the parent, with UEFI Secure Boot (Microsoft keys
-# enrolled) and an emulated TPM 2.0. The answer file, first-boot script and
+# read-only copy of the parent, with the Secure Boot build of OVMF (no keys
+# enrolled: distributions such as Arch ship no enrolled variables file, and
+# Windows boots without them) and an emulated TPM 2.0. The answer file, first-boot script and
 # guest agent go onto the child only. Called by scripts/build-clients.sh.
 
 set -euo pipefail
@@ -74,7 +75,7 @@ for name in "${NAMES[@]}"; do
   lab_identity_load "$name" || die "No hardware identity recorded for ${name}"
   memory="$(lab_client_memory_mb "$name")"
   cpus="$(lab_client_cpus "$name")"
-  log "Creating VM ${name} (mem=${memory}MB cpus=${cpus} uuid=${ID_UUID}, Secure Boot, TPM 2.0)"
+  log "Creating VM ${name} (mem=${memory}MB cpus=${cpus} uuid=${ID_UUID}, Secure Boot firmware, TPM 2.0)"
   virt-install \
     --connect "$LIBVIRT_URI" \
     --name "$name" \
@@ -83,7 +84,7 @@ for name in "${NAMES[@]}"; do
     --vcpus "$cpus" \
     --cpu host-passthrough \
     --machine q35 \
-    --boot "uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=yes,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=yes" \
+    --boot "uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=yes,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=no" \
     --tpm "backend.type=emulator,backend.version=2.0,model=tpm-crb" \
     --clock "offset=timezone,xpath0.set=./@timezone=${LAB_TIMEZONE}" \
     --os-variant win11 \
