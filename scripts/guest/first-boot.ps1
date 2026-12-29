@@ -257,6 +257,53 @@ function Set-LabDnsForwarders {
     }
 }
 
+# Keep addresses listed in dhcp-exclude.txt (the host's CorpNet address) out
+# of every scope they fall in. lab-ctl.sh start does the same on every start.
+function Set-LabDhcpExclusions {
+    $file = Join-Path $Root 'dhcp-exclude.txt'
+    if (-not (Test-Path -LiteralPath $file)) {
+        return
+    }
+    $addresses = @(Get-Content -LiteralPath $file | ForEach-Object { $_.Trim() } |
+        Where-Object { $_ -match '^\d{1,3}(\.\d{1,3}){3}$' })
+    $toNumber = {
+        param($x)
+        $b = ([ipaddress]$x).GetAddressBytes()
+        [array]::Reverse($b)
+        [BitConverter]::ToUInt32($b, 0)
+    }
+    foreach ($ip in $addresses) {
+        $n = & $toNumber $ip
+        foreach ($scope in @(Get-DhcpServerv4Scope -ErrorAction SilentlyContinue)) {
+            if ($n -lt (& $toNumber $scope.StartRange) -or $n -gt (& $toNumber $scope.EndRange)) {
+                continue
+            }
+            try {
+                Add-DhcpServerv4ExclusionRange -ScopeId $scope.ScopeId -StartRange $ip -EndRange $ip -ErrorAction Stop
+                Write-Log ("DHCP excluded {0} from {1}" -f $ip, $scope.ScopeId)
+            }
+            catch {
+                Write-Log ("DHCP exclusion {0}: {1}" -f $ip, $_.Exception.Message)
+            }
+        }
+    }
+}
+
+# Remote Desktop on, default settings (Network Level Authentication), with the
+# built-in firewall rule group enabled. The disk plant already cleared
+# fDenyTSConnections; this covers a guest planted before that.
+function Enable-LabRemoteDesktop {
+    try {
+        Set-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server' -Name fDenyTSConnections -Value 0 -ErrorAction Stop
+        # The group's resource name, so it works in every display language.
+        Enable-NetFirewallRule -Group '@FirewallAPI.dll,-28752' -ErrorAction Stop
+        Write-Log 'Remote Desktop enabled'
+    }
+    catch {
+        Write-Log ("Remote Desktop: {0}" -f $_.Exception.Message)
+    }
+}
+
 function Start-LabToolsInstall {
     $pveOk = 'C:\Windows\Temp\pve-ga\installed.ok'
     $vboxOk = 'C:\Windows\Temp\vbox-ga\installed.ok'
@@ -328,8 +375,11 @@ try {
     if ((Get-LabShortName $name) -eq 'DC1' -and $null -ne $dc) {
         $dns = ($dc.Dns -split ',' | Select-Object -First 1)
         Complete-LabDhcp -ListenAddress $dc.Address -Router '10.0.0.1' -Dns $dns
+        Set-LabDhcpExclusions
         Set-LabDnsForwarders
     }
+
+    Enable-LabRemoteDesktop
 
     Set-Content -LiteralPath (Join-Path $Root 'first-boot.ok') -Value (Get-Date -Format 'o') -Encoding UTF8
     Write-Log 'network done'

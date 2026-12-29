@@ -157,8 +157,13 @@ create_one_vm() {
   ensure_dir "$vm_dir"
   place_disk "$src_disk" "$dest_disk"
 
-  log "Creating VM $name (ostype=$ostype mem=${memory_mb}MB cpus=$cpus)"
-  VBoxManage createvm --name "$name" --ostype "$ostype" --register --basefolder "$VM_ROOT"
+  local nics=1
+  [[ "$nic2" == "nat" ]] && nics=2
+  # Record (or reuse) the UUID and MACs. The build settings are written into
+  # the disk on its first start, when lab-ctl.sh plants the Guest Additions.
+  lab_build_prepare "${name}:${nics}"
+  log "Creating VM $name (ostype=$ostype mem=${memory_mb}MB cpus=$cpus uuid=${ID_UUID})"
+  VBoxManage createvm --name "$name" --ostype "$ostype" --register --basefolder "$VM_ROOT" --uuid "$ID_UUID"
 
   VBoxManage modifyvm "$name" \
     --memory "$memory_mb" \
@@ -179,6 +184,7 @@ create_one_vm() {
       --nic1 intnet \
       --intnet1 "$CORPNET_INTNET" \
       --nictype1 82540EM \
+      --macaddress1 "$(lab_mac_plain "$ID_MAC1")" \
       --cableconnected1 on
   else
     die "Unsupported nic1='$nic1' for $name"
@@ -189,6 +195,7 @@ create_one_vm() {
     VBoxManage modifyvm "$name" \
       --nic2 nat \
       --nictype2 82540EM \
+      --macaddress2 "$(lab_mac_plain "$ID_MAC2")" \
       --cableconnected2 on
   elif [[ "$nic2" != "-" && -n "$nic2" ]]; then
     die "Unsupported nic2='$nic2' for $name"
@@ -196,6 +203,7 @@ create_one_vm() {
 
   ensure_disk_attached "$name" "$dest_disk"
   ga_enable_features "$name"
+  hv_set_description "$name" "$(lab_vm_description "$name" "$(lab_vm_role "$name")")"
 
   log "Created $name → $vm_dir"
 }

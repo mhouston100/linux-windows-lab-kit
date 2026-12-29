@@ -51,3 +51,6 @@ Thumbs.db
 .idea/
 .vscode/
 *.log
+
+# Per-VM hardware identity (UUID, MACs), kept across rebuilds
+config/lab-identity.tsv

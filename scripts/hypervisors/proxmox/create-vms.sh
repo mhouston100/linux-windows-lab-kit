@@ -88,11 +88,7 @@ create_one_vm() {
   if [[ "$nic1" != "corp" ]]; then
     die "Unsupported nic1='${nic1}' for ${name}"
   fi
-  net0="e1000,bridge=${PVE_BRIDGE}"
-  net1=""
-  if [[ "$nic2" == "nat" ]]; then
-    net1="e1000,bridge=${PVE_INTERNET_BRIDGE}"
-  elif [[ "$nic2" != "-" && -n "$nic2" ]]; then
+  if [[ "$nic2" != "nat" && "$nic2" != "-" && -n "$nic2" ]]; then
     die "Unsupported nic2='${nic2}' for ${name}"
   fi
 
@@ -118,6 +114,13 @@ create_one_vm() {
     die "Proxmox VMID ${vmid} is already ${owner}. Refusing to create ${name}."
   fi
 
+  lab_identity_load "$name" || die "No hardware identity recorded for ${name}"
+  net0="e1000=${ID_MAC1},bridge=${PVE_BRIDGE}"
+  net1=""
+  if [[ "$nic2" == "nat" ]]; then
+    [[ "$ID_MAC2" != "-" ]] || die "No second MAC recorded for ${name}"
+    net1="e1000=${ID_MAC2},bridge=${PVE_INTERNET_BRIDGE}"
+  fi
   log "Creating VM ${name} (vmid=${vmid} ostype=${ostype} mem=${memory_mb}MB cpus=${cpus})"
   args=(
     vmid "$vmid"
@@ -132,7 +135,8 @@ create_one_vm() {
     onboot 0
     net0 "$net0"
     efidisk0 "${PVE_STORAGE}:1,efitype=4m,pre-enrolled-keys=0"
-    description "Lab kit ${name}"
+    smbios1 "uuid=${ID_UUID}"
+    description "$(lab_vm_description "$name" "$(lab_vm_role "$name")")"
   )
   if [[ -n "$net1" ]]; then
     args+=(net1 "$net1")
@@ -179,6 +183,12 @@ log "CONVERT_DIR=$CONVERT_DIR"
 
 # A guest that already has its disk is not imported again, so its local disk
 # is not touched either.
+# The VM is not on the node yet (or --force recreates it).
+needs_vm() {
+  [[ "$FORCE" -eq 1 ]] && return 0
+  ! pve_find_name "$1" >/dev/null
+}
+
 needs_disk() {
   local name="$1" row vmid
   [[ "$FORCE" -eq 1 ]] && return 0
@@ -188,6 +198,7 @@ needs_disk() {
 }
 
 upload_paths=()
+build_items=()
 plant_names=()
 plant_paths=()
 while IFS=$'\t' read -r name role memory_mb cpus disk nic1 nic2 notes || [[ -n "${name:-}" ]]; do
@@ -196,11 +207,19 @@ while IFS=$'\t' read -r name role memory_mb cpus disk nic1 nic2 notes || [[ -n "
   src="$(converted_disk "$disk")"
   [[ -f "$src" ]] || die "Converted disk missing: ${src} (run phase 2 first)"
   upload_paths+=("$src")
+  if needs_vm "$name"; then
+    nics=1
+    [[ "$nic2" == "nat" ]] && nics=2
+    build_items+=("${name}:${nics}")
+  fi
   if [[ "$PLANT" -eq 1 ]] && needs_disk "$name"; then
     plant_names+=("$name")
     plant_paths+=("$src")
   fi
 done <"$TOPOLOGY_FILE"
+
+# Record (or reuse) each new VM's UUID and MACs, and begin its build record.
+lab_build_prepare ${build_items[@]+"${build_items[@]}"}
 
 # Everything that can be done to a disk on this machine is done before it is
 # copied. The guest has never booted, so nothing has to be stopped first.

@@ -145,6 +145,18 @@ The kit's disks are Hyper-V VHDX, and several of them are differencing disks who
 
 `scripts/create-lab-vms.sh` loads the backend and creates the servers listed in the topology. Run next boots the gateway briefly, then powers it off. Run all skips that boot. Disk placement, firmware, and what the smoke boot waits for are in the hypervisor guide.
 
+**Hardware identity.** The first time a VM is built, its SMBIOS UUID and network adapter MACs are recorded in `config/lab-identity.tsv` (gitignored; a reset keeps it). Every rebuild of that VM reuses them on every backend, so Windows sees the same hardware and a DHCP reservation keeps matching. Delete a VM's row to give it new values on its next build.
+
+**Build info.** Before a new VM's first boot, the kit writes into its disk:
+
+- `HKLM\SOFTWARE\LabKit`: `BuildDate`, `KitCommit`, `KitZip`, `Role`, `LabPrefix`, `VMName`, `Hypervisor`, `SmbiosUuid`, `Mac1`, `Mac2`, and `DomainGeneration` (new each time the domain controller is built; every other VM records the one it joined)
+- Remote Desktop on, with the default Network Level Authentication. First boot also enables the Remote Desktop firewall rules
+- on every server except the domain controller, `Netlogon\Parameters\DisablePasswordChange=1`, so a member left off for weeks, or restored from a snapshot, still trusts the domain
+
+The same build line (date, kit commit, UUID, MACs) is added to the VM's description on the hypervisor. `tmp/vm-builds.tsv` keeps each VM's build date and domain generation for the kit itself. On VirtualBox the registry values are written on the VM's first start, when the Guest Additions are planted; on libvirt and Proxmox, during stage 3.
+
+**DHCP exclusion.** The domain controller's DHCP scope never hands out the addresses in `LAB_DHCP_EXCLUDE` (default `10.0.0.250`, the usual host address on CorpNet for SSH tunnels). First boot adds the exclusion, and `lab-ctl.sh start` and `set-dns` add it again if it is missing. The kit does not put that address on the host.
+
 ### Stage 4 — Identity templates
 
 This stage writes operator files. It does not rebuild the servers.
@@ -154,7 +166,7 @@ This stage writes operator files. It does not rebuild the servers.
 - `tmp/identity/credentials.md` — where the account is recorded. The password is not written there
 - `tmp/identity/first-boot-notes.md` — start order and a guest-tools note
 - `tmp/identity/unattend/HYD-CLIENT*-oobe.xml` — client OOBE stubs for a later step
-- a VM description on each server (role, domain, account name, network). The password is not part of the description
+- a VM description on each server (role, domain, account name, network, and the build line). The password is not part of the description
 
 The client unattend XML is not applied to a disk yet.
 
@@ -168,7 +180,7 @@ The client unattend XML is not applied to a disk yet.
 ./scripts/lab-ctl.sh stop
 ./scripts/lab-ctl.sh status
 ./scripts/lab-ctl.sh health
-./scripts/lab-ctl.sh set-dns        # push LAB_DNS_FORWARDERS to the running DC
+./scripts/lab-ctl.sh set-dns        # push LAB_DNS_FORWARDERS and LAB_DHCP_EXCLUDE to the running DC
 ```
 
 `start` boots in the order in `boot-order.tsv` and waits for that backend's guest service. The settle time (90s for the domain controller, then 30s, then 60s) starts when that VM starts. `--no-wait` skips the settle time. It does not skip the guest-service wait. Stop walks the boot order in reverse. `health` checks that each lab VM is registered, has its disk, and is on CorpNet.
@@ -195,6 +207,7 @@ On an interactive terminal that command also asks you to type `YES`. `a` does no
 
 ```text
 config/lab.env.example          # copy to lab.env; lab.env is gitignored
+config/lab-identity.tsv         # written by stage 3: each VM's UUID and MACs (gitignored)
 config/topology.tsv             # shared VM shape
 config/boot-order.tsv           # start order and pauses
 config/guest-network.tsv        # CorpNet addresses / RRAS / DHCP for first-boot

@@ -204,6 +204,7 @@ pve_ga_plant_mounted() {
     warn "Windows directory not found on ${name}"
     return 1
   }
+  lab_build_settings_mounted "$name" "$win" || return 1
   dir="${win}/Temp/pve-ga"
   sig="$(pve_ga_signature)" || return 1
   if [[ "${FB_FORCE:-0}" != 1 && -f "${dir}/planted" && "$(<"${dir}/planted")" == "$sig" ]]; then

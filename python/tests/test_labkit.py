@@ -684,6 +684,7 @@ class ProxmoxApiTests(unittest.TestCase):
                     env.pop(key)
             env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
             env["LAB_ENV_FILE"] = str(env_file)
+            env["LAB_IDENTITY_FILE"] = str(root / "lab-identity.tsv")
             env["LAB_NONINTERACTIVE"] = "1"
             env["FAKE_PVE_LOG"] = str(log)
             env["FAKE_PVE_SECRET"] = "test-secret-value"
@@ -718,6 +719,8 @@ class ProxmoxApiTests(unittest.TestCase):
         self.assertIn("--append-verify", log)
         self.assertIn("root@pve.example:/var/lib/vz/import/", log)
         self.assertNotIn("/upload", log)
+        self.assertRegex(data, r"smbios1=uuid%3D[0-9a-f-]{36}")
+        self.assertRegex(data, r"net0=e1000%3D52%3A54%3A00")
         self.assertNotIn("SECRET-IN-ARGV", log)
         argv = "\n".join(line for line in log.splitlines() if line.startswith("ARGV"))
         self.assertNotIn("test-secret-value", argv)
@@ -1805,3 +1808,81 @@ class FinalStateTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 app_module.run_script = original
             self.assertEqual(calls, ["phase5.sh", "lab-finish.sh"])
+
+
+class IdentityTests(unittest.TestCase):
+    def _bash(self, root: Path, body: str) -> subprocess.CompletedProcess[str]:
+        repo = Path(__file__).resolve().parents[2]
+        script = (
+            f'set -euo pipefail; source "{repo}/scripts/lib/config.sh"; '
+            f'export LAB_IDENTITY_FILE="{root}/lab-identity.tsv" TMP_DIR="{root}/tmp" LAB_DC=HYD-DC1 LAB_PREFIX=HYD LAB_DOMAIN=Corp LAB_ADMIN_USER=LabAdmin; '
+            'ga_hive_record() { printf "%s|%s|%s|%s\\n" "$1" "$2" "$3" "$4"; }; '
+            + body
+        )
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+
+    def test_identity_is_recorded_once_and_reused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = self._bash(root, 'lab_identity_ensure HYD-GW1 2; echo "$ID_UUID $ID_MAC1 $ID_MAC2"')
+            self.assertEqual(first.returncode, 0, first.stderr)
+            again = self._bash(root, 'lab_identity_ensure HYD-GW1 2; echo "$ID_UUID $ID_MAC1 $ID_MAC2"')
+            self.assertEqual(first.stdout.split()[-3:], again.stdout.split()[-3:])
+            uuid, mac1, mac2 = again.stdout.split()[-3:]
+            self.assertRegex(uuid, r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+            self.assertRegex(mac1, r"^52:54:00(:[0-9a-f]{2}){3}$")
+            self.assertNotEqual(mac1, mac2)
+            one = self._bash(root, 'lab_identity_ensure HYD-DC1 1; echo "$ID_MAC2"; lab_mac_plain "$ID_MAC1"')
+            self.assertEqual(one.stdout.split()[-2], "-")
+            self.assertRegex(one.stdout.split()[-1], r"^525400[0-9A-F]{6}$")
+            rows = [r for r in (root / "lab-identity.tsv").read_text().splitlines() if r and not r.startswith("#")]
+            self.assertEqual([r.split("\t")[0] for r in rows], ["HYD-GW1", "HYD-DC1"])
+
+    def test_domain_controller_starts_a_generation_the_members_join(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = self._bash(root, 'lab_build_prepare HYD-GW1:2 HYD-DC1:1; '
+                                   'lab_build_field HYD-DC1 3; lab_build_field HYD-GW1 3; '
+                                   'lab_build_pending HYD-GW1 && echo pending')
+            self.assertEqual(run.returncode, 0, run.stderr)
+            dc_gen, gw_gen, pending = run.stdout.split()[-3:]
+            self.assertEqual(dc_gen, gw_gen)
+            self.assertEqual(pending, "pending")
+            later = self._bash(root, 'lab_build_prepare HYD-CM1:1; lab_build_field HYD-CM1 3')
+            self.assertEqual(later.stdout.split()[-1], dc_gen)
+
+    def test_tattoo_and_system_records(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = self._bash(root, 'lab_build_prepare HYD-DC1:1 HYD-GW1:2; '
+                                   'lab_tattoo_records HYD-GW1 Gateway; echo ---; '
+                                   'lab_system_records HYD-GW1; echo ---; lab_system_records HYD-DC1; echo ---; '
+                                   'lab_vm_description HYD-GW1 Gateway')
+            self.assertEqual(run.returncode, 0, run.stderr)
+            tattoo, member, dc, desc = run.stdout.split("---\n")
+            self.assertIn("LabKit|VMName|sz|HYD-GW1", tattoo)
+            self.assertIn("LabKit|Role|sz|Gateway", tattoo)
+            self.assertRegex(tattoo, r"LabKit\|BuildDate\|sz\|\d{4}-\d\d-\d\dT")
+            self.assertRegex(tattoo, r"LabKit\|Mac2\|sz\|52:54:00")
+            self.assertIn("fDenyTSConnections|dword|0", member)
+            self.assertIn("DisablePasswordChange|dword|1", member)
+            self.assertIn("fDenyTSConnections|dword|0", dc)
+            self.assertNotIn("DisablePasswordChange", dc)
+            self.assertIn("Gateway | domain=", desc)
+            self.assertIn("| built=", desc)
+            self.assertNotIn("P@ss", run.stdout)
+
+    def test_dhcp_exclusion_defaults_to_the_host_address(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run = self._bash(root, 'unset LAB_DHCP_EXCLUDE; resolve_paths 0 >/dev/null; lab_dhcp_exclude; '
+                                   'LAB_DHCP_EXCLUDE=none; echo "[$(lab_dhcp_exclude)]"; '
+                                   'LAB_DHCP_EXCLUDE=10.0.0.250; lab_dns_apply_ps 1.1.1.1')
+            self.assertEqual(run.returncode, 0, run.stderr)
+            lines = run.stdout.splitlines()
+            self.assertEqual(lines[0], "10.0.0.250")
+            self.assertEqual(lines[1], "[]")
+            self.assertIn("Add-DhcpServerv4ExclusionRange", lines[2])
+            self.assertIn("Set-DnsServerForwarder -IPAddress 1.1.1.1", lines[2])
+            bad = self._bash(root, 'LAB_DHCP_EXCLUDE=10.0.0.x lab_dhcp_exclude')
+            self.assertNotEqual(bad.returncode, 0)

@@ -78,7 +78,7 @@ while IFS=$'\t' read -r name role memory_mb cpus disk nic1 nic2 notes || [[ -n "
   [[ -z "${name:-}" || "$name" =~ ^# ]] && continue
   [[ "$name" == "name" ]] && continue
   if hv_vm_exists "$name"; then
-    desc="${role} | domain=${LAB_DOMAIN} | admin=${LAB_DOMAIN}\\${LAB_ADMIN_USER} | net=${CORPNET_INTNET}"
+    desc="$(lab_vm_description "$name" "$role")"
     hv_set_description "$name" "$desc"
     log "Updated description: $name"
   fi

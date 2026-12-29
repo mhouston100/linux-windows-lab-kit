@@ -25,3 +25,14 @@ lab_is_server() {
 lab_vm_optional() {
   ! lab_is_server "$1"
 }
+
+# The role column of a topology server, or "Lab client".
+lab_vm_role() {
+  local want="$1" name role
+  if [[ -f "${ROOT_DIR}/config/topology.tsv" ]]; then
+    while IFS=$'\t' read -r name role _ || [[ -n "${name:-}" ]]; do
+      [[ "$name" == "$want" ]] && { printf '%s\n' "$role"; return 0; }
+    done <"${ROOT_DIR}/config/topology.tsv"
+  fi
+  printf 'Lab client\n'
+}

@@ -120,10 +120,12 @@ create_one_vm() {
   fi
 
   place_disk "$src" "$dest"
-  log "Creating VM ${name} (mem=${memory_mb}MB cpus=${cpus})"
+  lab_identity_load "$name" || die "No hardware identity recorded for ${name}"
+  log "Creating VM ${name} (mem=${memory_mb}MB cpus=${cpus} uuid=${ID_UUID})"
   local -a args=(
     --connect "$LIBVIRT_URI"
     --name "$name"
+    --uuid "$ID_UUID"
     --memory "$memory_mb"
     --vcpus "$cpus"
     --cpu host-passthrough
@@ -140,14 +142,16 @@ create_one_vm() {
   if [[ "$nic1" != "corp" ]]; then
     die "Unsupported nic1='${nic1}' for ${name}"
   fi
-  args+=(--network "network=${CORPNET_NAME},model=e1000")
+  args+=(--network "network=${CORPNET_NAME},model=e1000,mac=${ID_MAC1}")
   if [[ "$nic2" == "nat" ]]; then
-    args+=(--network "network=default,model=e1000")
+    [[ "$ID_MAC2" != "-" ]] || die "No second MAC recorded for ${name}"
+    args+=(--network "network=default,model=e1000,mac=${ID_MAC2}")
   elif [[ "$nic2" != "-" && -n "$nic2" ]]; then
     die "Unsupported nic2='${nic2}' for ${name}"
   fi
   virt-install "${args[@]}"
   lv_ensure_agent_channel "$name"
+  hv_set_description "$name" "$(lab_vm_description "$name" "$(lab_vm_role "$name")")"
   log "Created ${name}"
 }
 
@@ -167,19 +171,26 @@ log "CONVERT_DIR=$CONVERT_DIR VM_ROOT=$VM_ROOT"
 
 plant_names=()
 plant_paths=()
+build_items=()
 while IFS=$'\t' read -r name role memory_mb cpus disk nic1 nic2 notes || [[ -n "${name:-}" ]]; do
   [[ -z "${name:-}" || "$name" =~ ^# ]] && continue
   [[ "$name" == "name" ]] && continue
   src="$(converted_disk "$disk")"
   [[ -f "$src" ]] || die "Converted disk missing: ${src} (run phase 2 first)"
+  if hv_vm_exists "$name" && [[ "$FORCE" -ne 1 ]]; then
+    continue
+  fi
+  nics=1
+  [[ "$nic2" == "nat" ]] && nics=2
+  build_items+=("${name}:${nics}")
   if [[ "$PLANT" -eq 1 ]]; then
-    if hv_vm_exists "$name" && [[ "$FORCE" -ne 1 ]]; then
-      continue
-    fi
     plant_names+=("$name")
     plant_paths+=("$src")
   fi
 done <"$TOPOLOGY_FILE"
+
+# Record (or reuse) each new VM's UUID and MACs, and begin its build record.
+lab_build_prepare ${build_items[@]+"${build_items[@]}"}
 
 for i in "${!plant_names[@]}"; do
   lv_plant_disk "${plant_names[$i]}" "${plant_paths[$i]}" </dev/null

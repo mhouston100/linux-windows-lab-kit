@@ -9,6 +9,8 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hypervisor.sh"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dns.sh"
 # shellcheck source=vms.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/vms.sh"
+# shellcheck source=identity.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/identity.sh"
 
 # Sane defaults for this lab host. --dest replaces the root; source/ and tmp/
 # stay underneath it so a kit never lands in the git repo or on a full /home.
@@ -142,6 +144,8 @@ resolve_paths() {
   # then LAB_DNS_FALLBACK. See scripts/lib/dns.sh.
   : "${LAB_DNS_FORWARDERS:=}"
   : "${LAB_DNS_FALLBACK=1.1.1.1}"
+  # CorpNet addresses DHCP never hands out (the host's own CorpNet address).
+  : "${LAB_DHCP_EXCLUDE=10.0.0.250}"
   # State the lab is left in when a run that started it ends: on or off.
   : "${LAB_FINAL_STATE:=on}"
   if [[ -n "${LAB_CLI_FINAL_STATE:-}" ]]; then

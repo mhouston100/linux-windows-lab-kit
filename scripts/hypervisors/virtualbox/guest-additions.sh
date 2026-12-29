@@ -205,6 +205,7 @@ ga_prepare_mounted() {
     warn "SOFTWARE hive not found on $name"
     return 1
   fi
+  lab_build_settings_mounted "$name" "$win" || return 1
   if ga_additions_present "$win"; then
     log "Guest Additions already on the $name disk"
   else

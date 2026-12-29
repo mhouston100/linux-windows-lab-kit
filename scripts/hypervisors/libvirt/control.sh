@@ -26,7 +26,8 @@ Commands:
   health              status plus disk and network checks
   list                List topology VMs and boot order
   restore-services    Turn the services disabled on the disk (hold-services.tsv)
-  set-dns             Set the DC's DNS forwarders (LAB_DNS_FORWARDERS) and clear its cache
+  set-dns             Set the DC's DNS forwarders (LAB_DNS_FORWARDERS), its DHCP exclusions
+                      (LAB_DHCP_EXCLUDE), and clear its DNS cache
 
 Options:
   --no-wait           Do not apply the settle time between starts

@@ -10,7 +10,7 @@ FB_NET="${FB_ROOT}/config/guest-network.tsv"
 FB_RUNONCE='powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Windows\Temp\lab-kit\first-boot.ps1'
 
 fb_stage_files() {
-  local win="$1" forwarders
+  local win="$1" forwarders exclude
   [[ -f "$FB_SCRIPT" ]] || return 1
   [[ -f "$FB_NET" ]] || return 1
   forwarders="$(lab_dns_forwarders)" || return 1
@@ -20,6 +20,8 @@ fb_stage_files() {
   # first-boot.ps1 sets these on the DC. Every guest gets the file; only the DC reads it.
   printf '%s\r\n' "${forwarders//,/$'\r\n'}" >"${win}/Temp/lab-kit/dns-forwarders.txt" || return 1
   log "DNS forwarders planted: ${forwarders}"
+  exclude="$(lab_dhcp_exclude)" || return 1
+  printf '%s\r\n' "${exclude//,/$'\r\n'}" >"${win}/Temp/lab-kit/dhcp-exclude.txt" || return 1
 }
 
 # Re-arm RunOnce when the operator asked, when first-boot has never run, or
