@@ -16,6 +16,7 @@ WAIT=1
 BOOT_ORDER_FILE="${ROOT_DIR}/config/boot-order.tsv"
 EXEC_VM=""
 EXEC_TIMEOUT=600
+SCOPE=""
 
 usage() {
   cat <<'EOF'
@@ -41,6 +42,8 @@ Options:
   --no-wait           Do not apply the settle time between starts. The settle time
                       counts from the moment the QEMU guest agent answers steadily
   --boot-order FILE   Override config/boot-order.tsv
+  --servers, --clients  start, stop and status act on that track only
+  --vm NAME[,NAME]    start, stop and status act on those VMs only
 EOF
 }
 
@@ -51,6 +54,8 @@ while [[ $# -gt 0 ]]; do
     --vm) EXEC_VM="${2:?}"; shift ;;
     --timeout) EXEC_TIMEOUT="${2:?}"; shift ;;
     -h|--help) usage; exit 0 ;;
+    --servers) SCOPE=servers ;;
+    --clients) SCOPE=clients ;;
     -*) die "Unknown option: $1" ;;
     *) EXEC_VM="$1" ;;
   esac
@@ -74,7 +79,15 @@ load_boot_order() {
     [[ -z "${name:-}" || "$name" =~ ^# ]] && continue
     [[ "$name" == "name" ]] && continue
     # start, stop and status take one VM with --vm NAME (or a bare NAME).
-    if [[ -n "$EXEC_VM" && "$name" != "$EXEC_VM" ]]; then
+    # --vm NAME[,NAME...]: those VMs only.
+    if [[ -n "$EXEC_VM" && ",${EXEC_VM}," != *",${name},"* ]]; then
+      continue
+    fi
+    # --servers / --clients: one track only.
+    if [[ "$SCOPE" == servers ]] && ! lab_is_server "$name"; then
+      continue
+    fi
+    if [[ "$SCOPE" == clients ]] && ! lab_is_client "$name"; then
       continue
     fi
     # A client that was never built is not part of this lab.
@@ -120,6 +133,10 @@ cmd_start() {
     if [[ "$state" != "running" ]]; then
       log "Starting $name (order=${ORDERS[$i]})"
       pve_power "$vmid" start
+    elif pve_agent_ready "$vmid"; then
+      # Running and answering: its first-boot restart and settle are behind it.
+      log "$name is running and its guest agent answers"
+      continue
     else
       log "$name already running"
     fi
@@ -144,7 +161,6 @@ cmd_start() {
     fi
   done
   cmd_set_dns || warn "DNS forwarders were not set on ${LAB_DC}. Run lab-ctl.sh set-dns once it is up."
-  marker_set "${MARKERS_DIR}/lab-started.done"
   cmd_status
 }
 
@@ -271,7 +287,6 @@ cmd_health() {
   if [[ "$failed" -ne 0 ]]; then
     die "Health check failed"
   fi
-  marker_set "${MARKERS_DIR}/lab-health.ok"
   log "Health check PASSED"
 }
 

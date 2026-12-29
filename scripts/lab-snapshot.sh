@@ -2,11 +2,12 @@
 # labkit-clean snapshots: a shut-down copy of each VM, taken once it was built
 # and checked.
 #
-#   lab-snapshot.sh auto          VMs first checked after their build in this
-#                                 run (since LAB_RUN_STARTED) and never
-#                                 snapshotted: write CleanSnapshot into the
-#                                 guest, shut them down, snapshot them.
-#                                 lab-finish.sh runs this.
+#   lab-snapshot.sh auto servers|clients
+#                                 Every VM of that track checked after its
+#                                 build (stage 4 or 7) and not snapshotted
+#                                 yet: write CleanSnapshot into the guest,
+#                                 shut it down, snapshot it, and start it
+#                                 again if it was running. Stages 5 and 8.
 #   lab-snapshot.sh snapshot NAME The same for one VM, on demand.
 #   lab-snapshot.sh revert NAME   Shut NAME down and put it back to its
 #                                 labkit-clean snapshot; start it again if it
@@ -15,7 +16,8 @@
 #                                 live in it.
 #
 # lab-ctl.sh snapshot NAME and lab-ctl.sh revert NAME run this script.
-# LAB_SNAPSHOTS=off turns the automatic snapshot off.
+# LAB_SNAPSHOTS=off turns the automatic snapshots off. A snapshot that fails
+# fails "auto", so a track is not marked complete without its snapshots.
 
 set -euo pipefail
 # shellcheck source=lib/config.sh
@@ -25,6 +27,12 @@ SNAPSHOT="labkit-clean"
 CMD="${1:-}"
 shift || true
 NAME=""
+SCOPE=""
+if [[ "$CMD" == auto ]]; then
+  SCOPE="${1:-}"
+  shift || true
+  [[ "$SCOPE" == servers || "$SCOPE" == clients ]] || die "Usage: lab-snapshot.sh auto servers|clients"
+fi
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-prompt|--prompt) ;;
@@ -38,7 +46,6 @@ done
 
 load_config 0
 hv_load
-: "${LAB_SNAPSHOTS:=on}"
 
 declare -F hv_snapshot_take >/dev/null || die "The ${HYPERVISOR} module has no snapshot support"
 
@@ -48,30 +55,21 @@ check_name() {
   hv_vm_exists "$NAME" || die "${NAME} does not exist"
 }
 
-epoch() {
-  date -d "$1" +%s 2>/dev/null || printf '0\n'
-}
-
-# VMs to snapshot automatically: checked after their build, no snapshot yet,
-# and checked in this run when the run says when it started. (A VM is checked
-# once per build, in stage 5 or 7, so this also covers a build whose stage 3
-# ran in an earlier run.)
+# VMs of the track to snapshot: built, checked after the build, and with no
+# snapshot recorded. One already in the hypervisor is recorded and skipped.
 auto_targets() {
-  local name built verified snap since
-  since=0
-  [[ -n "${LAB_RUN_STARTED:-}" ]] && since="$(epoch "$LAB_RUN_STARTED")"
+  local name verified snap
   while IFS= read -r name; do
+    if [[ "$SCOPE" == servers ]]; then lab_is_server "$name" || continue; else lab_is_client "$name" || continue; fi
     hv_vm_exists "$name" || continue
-    built="$(lab_build_field "$name" 2 2>/dev/null || true)"
     verified="$(lab_build_field "$name" 4 2>/dev/null || true)"
     snap="$(lab_build_field "$name" 5 2>/dev/null || true)"
-    [[ -n "$built" && "$built" != "-" ]] || continue
     [[ -n "$verified" && "$verified" != "-" ]] || continue
     [[ -z "$snap" || "$snap" == "-" ]] || continue
-    if [[ "$since" -gt 0 && "$(epoch "$verified")" -lt "$since" ]]; then
+    if hv_snapshot_has "$name" "$SNAPSHOT"; then
+      lab_build_snapshot "$name" "${SNAPSHOT}@existing"
       continue
     fi
-    hv_snapshot_has "$name" "$SNAPSHOT" && continue
     printf '%s\n' "$name"
   done < <(lab_all_vm_names)
 }
@@ -124,17 +122,28 @@ take_snapshots() {
 
 case "$CMD" in
   auto)
-    if [[ "${LAB_SNAPSHOTS,,}" =~ ^(off|0|no|false)$ ]]; then
+    if ! lab_snapshots_on; then
       log "LAB_SNAPSHOTS=${LAB_SNAPSHOTS}: no ${SNAPSHOT} snapshots"
       exit 0
     fi
     mapfile -t targets < <(auto_targets)
     if [[ "${#targets[@]}" -eq 0 ]]; then
-      log "No newly built VMs to snapshot"
+      log "Every checked ${SCOPE%s} already has its ${SNAPSHOT} snapshot"
       exit 0
     fi
-    log "Taking ${SNAPSHOT} snapshots of the VMs built in this run: ${targets[*]}"
-    take_snapshots "${targets[@]}" || warn "Not every ${SNAPSHOT} snapshot was taken"
+    running=()
+    for name in "${targets[@]}"; do
+      [[ "$(hv_vm_state "$name")" == running ]] && running+=("$name")
+    done
+    log "Taking ${SNAPSHOT} snapshots: ${targets[*]}"
+    rc=0
+    take_snapshots "${targets[@]}" || rc=1
+    # Start again what was running, in boot order.
+    if [[ "${#running[@]}" -gt 0 ]]; then
+      log "Starting again: ${running[*]}"
+      "${SCRIPTS_DIR}/lab-ctl.sh" start --no-wait --vm "$(IFS=,; printf '%s' "${running[*]}")"
+    fi
+    [[ "$rc" -eq 0 ]] || die "Not every ${SNAPSHOT} snapshot was taken. Set LAB_SNAPSHOTS=off to build without them."
     ;;
   snapshot)
     check_name

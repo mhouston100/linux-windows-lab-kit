@@ -1,9 +1,8 @@
-# First-boot notes (VirtualBox)
+# First-boot notes
 
-1. Start **HYD-DC1**, wait until AD/DNS are up (several minutes on first boot).
-2. Start **HYD-CM1**, then **HYD-GW1**.
-3. Log on as `{{LAB_DOMAIN}}\{{LAB_ADMIN_USER}}` (or local `Administrator`) using the password that comes with the kit.
-4. Guest Additions are installed automatically the first time each server VM is started. Log on is automatic for that one session, then the VM reboots and the additions service reports in.
-5. Clients (later): create differencing disks from `WindowsParent.vdi`, apply rendered unattend from `{{IDENTITY_DIR}}/`.
+1. `./scripts/lab-ctl.sh start` starts HYD-DC1, then HYD-GW1, then HYD-CM1, each once the one before answers.
+2. On its first boot each server installs the guest tools (one automatic logon, then a restart) and runs `C:\Windows\Temp\lab-kit\first-boot.ps1`, which writes `HKLM\SOFTWARE\LabKit`.
+3. Log on as `{{LAB_DOMAIN}}\{{LAB_ADMIN_USER}}` (or the local `Administrator`) with the password that comes with the kit. Remote Desktop is on.
+4. Each VM built and checked has a `labkit-clean` snapshot: `./scripts/lab-ctl.sh revert NAME` goes back to it (never the domain controller on its own).
 
 Ordered control: `./scripts/lab-ctl.sh start|stop|status`

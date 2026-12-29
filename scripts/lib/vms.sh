@@ -188,3 +188,37 @@ lab_rebuild_apply() {
     fi
   done
 }
+
+# True unless LAB_SNAPSHOTS turns the labkit-clean snapshots off.
+lab_snapshots_on() {
+  local v="${LAB_SNAPSHOTS:-on}"
+  [[ ! "${v,,}" =~ ^(off|0|no|false)$ ]]
+}
+
+# The servers are complete when every server exists, was checked after its
+# build (stage 4), and has its labkit-clean snapshot (stage 5; not needed
+# with LAB_SNAPSHOTS=off). The client track starts only then. Prints one line
+# per server that is not, and returns 1. Needs hv_load.
+lab_servers_complete() {
+  local name verified snap bad=0
+  while IFS= read -r name; do
+    if ! hv_vm_exists "$name"; then
+      printf '%s is not built\n' "$name"
+      bad=1
+      continue
+    fi
+    verified="$(lab_build_field "$name" 4 2>/dev/null || true)"
+    if [[ -z "$verified" || "$verified" == "-" ]]; then
+      printf '%s was not checked after its build (stage 4)\n' "$name"
+      bad=1
+      continue
+    fi
+    lab_snapshots_on || continue
+    snap="$(lab_build_field "$name" 5 2>/dev/null || true)"
+    if [[ -z "$snap" || "$snap" == "-" ]] && ! hv_snapshot_has "$name" labkit-clean; then
+      printf '%s has no labkit-clean snapshot (stage 5)\n' "$name"
+      bad=1
+    fi
+  done < <(lab_server_names)
+  return "$bad"
+}

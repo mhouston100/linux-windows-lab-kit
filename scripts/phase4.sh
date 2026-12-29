@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Phase 4: render our unattend / identity templates from config/lab.env.
-# Output is DEST/tmp/identity. The password stays in lab.env and is not printed.
+# Stage 4 (server track): check health, start the servers in dependency order,
+# check each one (running, domain trust) and record that it was checked. The
+# servers are left running; stage 5 snapshots them.
+# Day-to-day control is lab-ctl.sh (start/stop/status).
 # Exit 0 when verify-phase4.sh passes.
 
 set -euo pipefail
@@ -15,10 +17,17 @@ lab_install_exit_trap
 
 usage() {
   cat <<EOF
-Usage: phase4.sh [--kit ZIP] [--dest DIR] [--no-prompt]
+Usage: phase4.sh [--kit ZIP] [--dest DIR]
 
-1) prepare-identity.sh
-2) verify-phase4.sh
+Runs verify-phase4.sh: lab-ctl health, an ordered start of the servers, and
+their checks. The servers are left running.
+
+Day-to-day:
+  ./scripts/lab-ctl.sh start          # ordered start with waits
+  ./scripts/lab-ctl.sh start --no-wait
+  ./scripts/lab-ctl.sh stop
+  ./scripts/lab-ctl.sh status
+  ./scripts/lab-ctl.sh health
 
 $(lab_path_help)
 EOF
@@ -27,11 +36,10 @@ EOF
 parse_lab_cli "$@"
 eval "$(lab_cli_restore_eval)"
 
-ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --no-prompt|--prompt) ARGS+=("$1") ;;
     -h|--help) usage; exit 0 ;;
+    --no-prompt|--prompt) ;;
     *) die "Unknown option: $1" ;;
   esac
   shift
@@ -39,11 +47,11 @@ done
 
 load_config 0
 require_virtio_iso
-log "Phase 4 — Identity / unattend templates"
+log "Stage 4 — start and check the servers"
+log "This step powers the servers on and leaves them running."
 print_checklist
 
 cd "$ROOT_DIR"
-"${SCRIPTS_DIR}/prepare-identity.sh" "${ARGS[@]+"${ARGS[@]}"}"
 "${SCRIPTS_DIR}/verify-phase4.sh"
 
 print_checklist

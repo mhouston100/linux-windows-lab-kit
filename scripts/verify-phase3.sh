@@ -22,6 +22,16 @@ if ! hv_verify_create; then
   failed=1
 fi
 
+# Each server carries the build line in its hypervisor description.
+while IFS= read -r name; do
+  if hv_description_ok "$name"; then
+    printf '  [OK]   description set: %s\n' "$name"
+  else
+    printf '  [FAIL] description missing: %s\n' "$name"
+    failed=1
+  fi
+done < <(lab_server_names)
+
 if [[ "$failed" -ne 0 ]]; then
   die "Phase 3 checkpoint failed"
 fi

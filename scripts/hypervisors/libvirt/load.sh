@@ -130,6 +130,42 @@ hv_delete_vm_disk() {
   rm -f -- "${VM_ROOT}/${name}/${name}".labkit-*.qcow2
 }
 
+# --- Client checks -------------------------------------------------------------
+
+# The firmware and TPM the clients use (create-clients.sh passes the same).
+LV_CLIENT_BOOT="uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=yes,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=no"
+LV_CLIENT_TPM="backend.type=emulator,backend.version=2.0,model=tpm-crb"
+
+# Client checks before stage 7 changes anything: swtpm for the TPM, and
+# Secure Boot firmware libvirt can pick. The firmware check defines a
+# throwaway domain with no disk (never started) and removes it again.
+hv_client_preflight() {
+  local probe="${LAB_PREFIX:-HYD}-labkit-probe" xml rc=0 loader
+  if ! command -v swtpm >/dev/null 2>&1; then
+    warn "swtpm is required for the clients' TPM 2.0 (Arch: pacman -S swtpm; Debian: apt install swtpm swtpm-tools)"
+    return 1
+  fi
+  xml="$(mktemp)"
+  lv_virsh undefine "$probe" --nvram >/dev/null 2>&1 || true
+  if ! virt-install --connect "$LIBVIRT_URI" --name "$probe" --memory 1024 --vcpus 1 \
+      --machine q35 --boot "$LV_CLIENT_BOOT" --tpm "$LV_CLIENT_TPM" --os-variant win11 \
+      --disk none --network none --graphics none --import --print-xml >"$xml" 2>/dev/null; then
+    warn "virt-install could not describe a Secure Boot client"
+    rm -f -- "$xml"
+    return 1
+  fi
+  if lv_virsh define "$xml" >/dev/null 2>&1; then
+    loader="$(lv_virsh dumpxml "$probe" 2>/dev/null | sed -n 's|.*<loader[^>]*>\(.*\)</loader>.*|\1|p' | head -n 1)"
+    lv_virsh undefine "$probe" --nvram >/dev/null 2>&1 || true
+    log "Secure Boot firmware for clients: ${loader:-chosen by libvirt}"
+  else
+    warn "libvirt has no Secure Boot UEFI firmware for q35 (install edk2-ovmf / ovmf)"
+    rc=1
+  fi
+  rm -f -- "$xml"
+  return "$rc"
+}
+
 # --- Snapshots -------------------------------------------------------------------
 # A shut-off VM gets an external disk-only snapshot: the current disk becomes
 # read-only and a new overlay takes the writes. Reverting an external

@@ -5,12 +5,11 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-from datetime import datetime
 from pathlib import Path
 
 from labkit.config import LabConfig, ensure_saved_defaults, load_config, virtio_iso_block
 from labkit.runner import run_script, stage_args
-from labkit.stages import FINISH, STAGES, marker_present, needs_finish, stage_by_number, stages_to_run
+from labkit.stages import FINISH, marker_present, needs_finish, stage_by_number, stages_to_run, track_stages
 from labkit.vms import load_vms, plan_build, reopen_stages, stages_to_reopen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -154,15 +153,18 @@ def main(argv: list[str] | None = None) -> int:
         if item in {"-h", "--help"}:
             print(
                 "Usage: lab.sh [--kit ZIP] [--dest DIR] [--leave-off|--leave-running]\n"
-                "              [--rebuild NAME[,NAME]] [--rebuild-all] [menu|status|phase1|...|phase7|all]\n"
+                "              [--rebuild NAME[,NAME]] [--rebuild-all]\n"
+                "              [menu|status|servers|clients|all|phase1|...|phase8]\n"
                 "The menu is the Textual screen. Stages still run the Bash scripts.\n"
-                "A run that starts the lab ends in LAB_FINAL_STATE (on by default); --leave-off stops it.\n"
-                "all and phaseN build every missing server and every LAB_CLIENTS client.\n"
+                "servers runs the server track (stages 1-5): extract, convert, create, check, snapshot.\n"
+                "clients runs the client track (stages 6-8) once the servers are complete.\n"
+                "all runs both. A run that starts the lab ends in LAB_FINAL_STATE (on by default);\n"
+                "--leave-off stops it. Missing servers and every LAB_CLIENTS client are built.\n"
                 "--rebuild deletes those VMs and builds them again (never the domain controller alone).\n"
                 "--rebuild-all deletes every lab VM and builds the whole lab: a new domain."
             )
             return 0
-        if item in {"menu", "status", "all"} or (item.startswith("phase") and item[5:].isdigit()):
+        if item in {"menu", "status", "all", "servers", "clients"} or (item.startswith("phase") and item[5:].isdigit()):
             command = item
         else:
             forward.append(item)
@@ -189,28 +191,27 @@ def main(argv: list[str] | None = None) -> int:
         app = LabApp(config, forward)
         app.run()
         return 0
-    if command == "all" or command.startswith("phase"):
+    if command in {"all", "servers", "clients"} or command.startswith("phase"):
         if _plan(config, rebuild, rebuild_all, extra):
             return 1
-        # The snapshot step only takes VMs built after this.
-        extra["LAB_RUN_STARTED"] = datetime.now().astimezone().isoformat(timespec="seconds")
-    if command == "all":
-        chosen, blocked = stages_to_run(config)
+    if command in {"all", "servers", "clients"}:
+        track = None if command == "all" else command
+        chosen, blocked = stages_to_run(config, track)
         if blocked:
             print(blocked, file=sys.stderr)
             return 1
         chosen_numbers = {stage.number for stage in chosen}
-        for stage in STAGES:
+        for stage in track_stages(track):
             if stage.number not in chosen_numbers:
                 print(f"Stage {stage.number} already done — skipped.")
         if not chosen:
-            print("Run all finished.")
+            print("Nothing left to do.")
             return 0
         jobs = [(stage, stage_args(stage, forward, skip_smoke=True, parallel=config.parallel)) for stage in chosen]
         if needs_finish(chosen):
             jobs.append((FINISH, stage_args(FINISH, forward, skip_smoke=True)))
         rc = _run_blocking(config, jobs, forward, extra)
-        if rc == 0 and all(marker_present(config, stage.checkpoint) for stage in STAGES):
+        if rc == 0 and all(marker_present(config, stage.checkpoint) for stage in track_stages(track)):
             print("status: ok (exit 0)")
         return rc
     number = int(command.removeprefix("phase"))

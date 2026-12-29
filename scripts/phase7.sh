@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Phase 7: build the Windows 11 clients ticked in the menu (LAB_CLIENTS) from
-# WindowsParent, after the servers are up and answering. Runs
-# build-clients.sh, then verify-phase7.sh. With no clients selected it passes
-# without building anything.
+# Stage 7 (client track): build the Windows 11 clients ticked in the menu
+# (LAB_CLIENTS) from WindowsParent, once the servers are complete. Runs
+# build-clients.sh, then verify-phase7.sh. With no clients to build it passes
+# without changing anything.
 
 set -euo pipefail
 # shellcheck source=lib/config.sh
@@ -39,7 +39,7 @@ done
 
 load_config 0
 require_virtio_iso
-log "Phase 7 — Clients"
+log "Stage 7 — build the clients"
 print_checklist
 
 cd "$ROOT_DIR"

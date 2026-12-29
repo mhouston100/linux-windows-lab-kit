@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Phase 5: check health, then start the lab in dependency order and leave it
-# running. The end of the run applies LAB_FINAL_STATE.
-# This really powers VMs on. Day-to-day control is lab-ctl.sh (start/stop/status).
+# Stage 5 (server track): take each checked server's labkit-clean snapshot,
+# shut down, then start the servers again. Afterwards the servers are
+# complete, and the client track can start.
 # Exit 0 when verify-phase5.sh passes.
 
 set -euo pipefail
@@ -18,14 +18,9 @@ usage() {
   cat <<EOF
 Usage: phase5.sh [--kit ZIP] [--dest DIR]
 
-Runs verify-phase5.sh (lab-ctl health, then an ordered start). The lab is left running.
-
-Day-to-day:
-  ./scripts/lab-ctl.sh start          # ordered start with waits
-  ./scripts/lab-ctl.sh start --no-wait
-  ./scripts/lab-ctl.sh stop
-  ./scripts/lab-ctl.sh status
-  ./scripts/lab-ctl.sh health
+Snapshots every server checked in stage 4 that has no labkit-clean snapshot
+yet (lab-snapshot.sh auto servers), then checks the servers are complete.
+LAB_SNAPSHOTS=off skips the snapshots.
 
 $(lab_path_help)
 EOF
@@ -45,11 +40,11 @@ done
 
 load_config 0
 require_virtio_iso
-log "Phase 5 — Lab control / ordered start-stop"
-log "This step powers the VMs on and leaves them running."
+log "Stage 5 — snapshot the servers"
 print_checklist
 
 cd "$ROOT_DIR"
+"${SCRIPTS_DIR}/lab-snapshot.sh" auto servers
 "${SCRIPTS_DIR}/verify-phase5.sh"
 
 print_checklist

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Phase 3: create the three server VMs under DEST (the hypervisor machine folder).
+# Stage 3 (server track): create the server VMs under DEST (the hypervisor machine folder).
 # CorpNet is an internal network. HYD-GW1 also gets a NAT adapter.
 # Disks are attached from DEST/tmp/convert. --no-smoke skips the power-on test.
 # Exit 0 when verify-phase3.sh passes.
@@ -19,7 +19,8 @@ usage() {
 Usage: phase3.sh [--kit ZIP] [--dest DIR] [--force] [--no-prompt] [--no-smoke]
 
 1) create-lab-vms.sh   (CorpNet intnet + NAT on GW; attach converted VDIs)
-2) verify-phase3.sh
+2) prepare-identity.sh (operator notes in TMP_DIR/identity)
+3) verify-phase3.sh
 
 $(lab_path_help)
 EOF
@@ -46,6 +47,7 @@ print_checklist
 
 cd "$ROOT_DIR"
 "${SCRIPTS_DIR}/create-lab-vms.sh" "${ARGS[@]+"${ARGS[@]}"}"
+"${SCRIPTS_DIR}/prepare-identity.sh" --no-prompt
 "${SCRIPTS_DIR}/verify-phase3.sh"
 
 print_checklist

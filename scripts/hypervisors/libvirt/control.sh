@@ -16,6 +16,7 @@ WAIT=1
 BOOT_ORDER_FILE="${ROOT_DIR}/config/boot-order.tsv"
 EXEC_VM=""
 EXEC_TIMEOUT=600
+SCOPE=""
 
 usage() {
   cat <<'EOF'
@@ -39,6 +40,8 @@ Commands:
 Options:
   --no-wait           Do not apply the settle time between starts
   --boot-order FILE   Override config/boot-order.tsv
+  --servers, --clients  start, stop and status act on that track only
+  --vm NAME[,NAME]    start, stop and status act on those VMs only
 EOF
 }
 
@@ -49,6 +52,8 @@ while [[ $# -gt 0 ]]; do
     --vm) EXEC_VM="${2:?}"; shift ;;
     --timeout) EXEC_TIMEOUT="${2:?}"; shift ;;
     -h|--help) usage; exit 0 ;;
+    --servers) SCOPE=servers ;;
+    --clients) SCOPE=clients ;;
     -*) die "Unknown option: $1" ;;
     *) EXEC_VM="$1" ;;
   esac
@@ -72,7 +77,15 @@ load_boot_order() {
     [[ -z "${name:-}" || "$name" =~ ^# ]] && continue
     [[ "$name" == "name" ]] && continue
     # start, stop and status take one VM with --vm NAME (or a bare NAME).
-    if [[ -n "$EXEC_VM" && "$name" != "$EXEC_VM" ]]; then
+    # --vm NAME[,NAME...]: those VMs only.
+    if [[ -n "$EXEC_VM" && ",${EXEC_VM}," != *",${name},"* ]]; then
+      continue
+    fi
+    # --servers / --clients: one track only.
+    if [[ "$SCOPE" == servers ]] && ! lab_is_server "$name"; then
+      continue
+    fi
+    if [[ "$SCOPE" == clients ]] && ! lab_is_client "$name"; then
       continue
     fi
     # A client that was never built is not part of this lab.
@@ -187,10 +200,14 @@ cmd_start() {
       log "Starting ${name} (order=${ORDERS[$i]})"
       lv_allow_qemu_disk "${VM_ROOT}/${name}/${name}.qcow2"
       lv_virsh start "$name"
+      lv_wait_agent "$name"
+    elif lv_agent_ready "$name"; then
+      # Running and answering: its first-boot restart is behind it.
+      log "${name} is running and its guest agent answers"
     else
       log "${name} is already running"
+      lv_wait_agent "$name"
     fi
-    lv_wait_agent "$name"
     if [[ "$WAIT" -eq 1 && "${WAITSECS[$i]}" -gt 0 ]]; then
       log "Settle ${WAITSECS[$i]}s after ${name}"
       sleep "${WAITSECS[$i]}"

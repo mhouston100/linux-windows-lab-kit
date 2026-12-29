@@ -146,6 +146,31 @@ hv_close_lab_media() {
   done
 }
 
+# The VM's own disk copy under VM_ROOT. unregistervm --delete removes a
+# registered one; this also catches a copy left by a build that failed before
+# the VM was registered.
+hv_delete_vm_disk() {
+  local disk="${VM_ROOT:?}/${1}/${1}.vdi"
+  if [[ -f "$disk" ]]; then
+    log "Deleting disk ${disk}"
+    VBoxManage closemedium disk "$disk" >/dev/null 2>&1 || true
+    rm -f -- "$disk"
+  fi
+}
+
+# Client checks before stage 7 changes anything: a TPM 2.0 and the Secure Boot
+# key commands need VirtualBox 7.
+hv_client_preflight() {
+  local version major
+  version="$(VBoxManage --version 2>/dev/null || true)"
+  major="${version%%.*}"
+  if [[ ! "$major" =~ ^[0-9]+$ || "$major" -lt 7 ]]; then
+    warn "VirtualBox ${version:-unknown}: clients need VirtualBox 7 or later (TPM 2.0, Secure Boot keys)"
+    return 1
+  fi
+  log "VirtualBox ${version}: TPM 2.0 and Secure Boot are available"
+}
+
 hv_snapshot_check() {
   return 0
 }

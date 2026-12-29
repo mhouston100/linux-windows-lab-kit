@@ -181,11 +181,12 @@ def stages_to_reopen(plan: BuildPlan) -> list[Stage]:
     """
     numbers: set[int] = set()
     if plan.servers:
-        numbers.update(stage.number for stage in STAGES if stage.number >= 3)
+        # Create, check and snapshot again; the client track waits on that.
+        numbers.update(stage.number for stage in STAGES if stage.track == "servers" and stage.number >= 3)
         if plan.needs_convert:
             numbers.add(2)
     if plan.clients:
-        numbers.update(stage.number for stage in STAGES if stage.number >= 7)
+        numbers.update(stage.number for stage in STAGES if stage.track == "clients")
     return [stage for stage in STAGES if stage.number in numbers]
 
 

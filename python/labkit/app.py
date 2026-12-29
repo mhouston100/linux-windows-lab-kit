@@ -51,6 +51,7 @@ from labkit.stages import (
     stage_percent,
     stage_state,
     stages_to_run,
+    track_stages,
 )
 from labkit.ssh_auth import SshSession, login_error, start_ssh_session
 from labkit.sudo_auth import MountHelper, start_mount_helper
@@ -76,8 +77,8 @@ def _hypervisor_title(name: str) -> str:
 def _run_next_label(config: LabConfig) -> str:
     stage = next_stage(config)
     if stage is None:
-        return "Run Next (done)"
-    return f"Run Next (Stage {stage.number})"
+        return "Run next (done)"
+    return f"Run next ({stage.number})"
 
 
 class ConfirmReset(ModalScreen[bool]):
@@ -418,11 +419,12 @@ class LabApp(App[int]):
     .vm-box { height: 1; width: auto; margin: 0; }
     #stages { height: auto; }
     .stage { height: 1; }
+    .track { color: $text-muted; text-style: bold; margin-top: 0; }
     .stage Label { width: 26; }
     .meta { width: 16; }
     ProgressBar { width: 1fr; }
     #actions { height: 3; }
-    #actions Button { margin-right: 1; }
+    #actions Button { margin-right: 1; min-width: 0; padding: 0 1; }
     Screen.low-color Button { background: ansi_bright_black !important; color: ansi_bright_white !important; }
     Screen.low-color Button.-primary { background: ansi_blue !important; }
     Screen.low-color Button.-error { background: ansi_red !important; }
@@ -433,6 +435,8 @@ class LabApp(App[int]):
     BINDINGS = [
         Binding("a", "run_all", "Run all", show=False),
         Binding("n", "run_next", "Run next", show=False),
+        Binding("s", "run_servers", "Servers", show=False),
+        Binding("l", "run_clients", "Clients", show=False),
         Binding("c", "reset", "Reset", show=False),
         Binding("q", "quit", "Quit", show=False),
         Binding("ctrl+c", "cancel", "Stop", show=False),
@@ -504,6 +508,10 @@ class LabApp(App[int]):
                                     )
             with Vertical(id="stages", classes="panel"):
                 for stage in STAGES:
+                    if stage.number == 1:
+                        yield Label("Servers", classes="track")
+                    elif stage.track == "clients" and stage.number == min(x.number for x in STAGES if x.track == "clients"):
+                        yield Label("Clients (once the servers are complete)", classes="track")
                     with Horizontal(classes="stage"):
                         yield Label(f"{stage.number}  {stage.title}", id=f"label-{stage.number}")
                         yield ProgressBar(total=100, show_eta=False, show_percentage=False, id=f"bar-{stage.number}")
@@ -511,6 +519,8 @@ class LabApp(App[int]):
         with Vertical(id="run-box", classes="panel"):
             with HorizontalScroll(id="actions"):
                 yield Button("Run all (a)", id="run-all", variant="primary")
+                yield Button("Servers (s)", id="run-servers")
+                yield Button("Clients (l)", id="run-clients")
                 yield Button(_run_next_label(self.cfg), id="run-next")
                 yield Button("Reset (c)", id="reset", variant="error")
                 yield Button("Quit (q)", id="quit")
@@ -600,7 +610,7 @@ class LabApp(App[int]):
         self.refresh_stages()
         self._sync_vm_grid()
         self._refresh_vms()
-        self._write("Check the settings, then Run all or Run next. a and n do the same.")
+        self._write("Check the settings, then Run all, or Servers then Clients. Keys: a, s, l, n.")
 
     def refresh_stages(self) -> None:
         for stage in STAGES:
@@ -611,7 +621,7 @@ class LabApp(App[int]):
         self._sync_actions()
 
     def _sync_actions(self) -> None:
-        for button_id in ("run-all", "run-next", "reset", "test-connection"):
+        for button_id in ("run-all", "run-servers", "run-clients", "run-next", "reset", "test-connection"):
             self.query_one(f"#{button_id}", Button).disabled = self._busy
         self.query_one("#run-next", Button).label = _run_next_label(self.cfg)
         self.query_one("#parallel", Checkbox).disabled = self._busy
@@ -1176,8 +1186,6 @@ class LabApp(App[int]):
     def _start(self, jobs: list[tuple[Stage, list[str]]]) -> None:
         if self._busy:
             return
-        # The snapshot step only takes VMs built after this.
-        self._run_env.setdefault("LAB_RUN_STARTED", datetime.now().astimezone().isoformat(timespec="seconds"))
         self._busy = True
         self._cancel.clear()
         self._sync_actions()
@@ -1293,28 +1301,40 @@ class LabApp(App[int]):
     def action_run_all(self) -> None:
         if self._busy or not self._commit_form():
             return
-        self._plan_run(self._run_all_planned)
+        self._plan_run(lambda plan: self._run_track_planned(plan, None))
 
-    def _run_all_planned(self, plan: BuildPlan) -> None:
+    def action_run_servers(self) -> None:
+        if self._busy or not self._commit_form():
+            return
+        self._plan_run(lambda plan: self._run_track_planned(plan, "servers"))
+
+    def action_run_clients(self) -> None:
+        if self._busy or not self._commit_form():
+            return
+        self._plan_run(lambda plan: self._run_track_planned(plan, "clients"))
+
+    def _run_track_planned(self, plan: BuildPlan, track: str | None) -> None:
+        """Run every unfinished stage, or those of one track."""
         self._apply_plan(plan)
-        chosen, blocked = stages_to_run(self.cfg)
+        chosen, blocked = stages_to_run(self.cfg, track)
+        what = {None: "Run all", "servers": "The server track", "clients": "The client track"}[track]
         if blocked:
             self._write(blocked)
             return
         if not chosen:
-            self._write("Run all finished.")
+            self._write(f"{what} has nothing left to do.")
             return
         blocked_settings = virtio_iso_block(self.cfg) or self._proxmox_block([(stage, []) for stage in chosen])
         if blocked_settings:
             self._write(blocked_settings)
             return
         chosen_numbers = {stage.number for stage in chosen}
-        for stage in STAGES:
+        for stage in track_stages(track):
             if stage.number not in chosen_numbers:
                 self._write(f"Stage {stage.number} already done — skipped.")
         jobs = [(stage, stage_args(stage, self.forward, skip_smoke=True, parallel=self.cfg.parallel)) for stage in chosen]
         if any(stage.number == 3 for stage, _args in jobs):
-            self._write("Stage 3 will not boot a VM. Stage 5 starts the lab.")
+            self._write("Stage 3 will not boot a VM. Stage 4 starts the servers.")
         if needs_finish(chosen):
             jobs.append((FINISH, stage_args(FINISH, self.forward, skip_smoke=True)))
         self._start(jobs)
@@ -1364,6 +1384,8 @@ class LabApp(App[int]):
             return
         action = {
             "run-all": self.action_run_all,
+            "run-servers": self.action_run_servers,
+            "run-clients": self.action_run_clients,
             "run-next": self.action_run_next,
             "reset": self.action_reset,
             "quit": self.action_quit,

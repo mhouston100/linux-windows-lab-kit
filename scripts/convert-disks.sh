@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Phase 2: flatten differencing VHDX (DiscUtils) + convert to the hypervisor disk format.
+# Stage 2: flatten the server disks (differencing VHDX, DiscUtils) and convert
+# them to the hypervisor disk format. Only disks named after a server in
+# config/topology.tsv are converted: the parents are only read while a child
+# is flattened, and WindowsParent is the client track's (client-disk.sh).
+# The flattened intermediate is removed once its conversion is written.
 
 set -euo pipefail
 # shellcheck source=lib/config.sh
@@ -131,16 +135,12 @@ convert_one() {
     fi
   fi
 
-  # Skip hardlinked/copied parents sitting beside children (already converted from ZPAQ_DIR root).
-  case "$(basename "$src")" in
-    ServerParent.vhdx|WindowsParent.vhdx)
-      if [[ "$(dirname "$src")" != "$ZPAQ_DIR" ]]; then
-        log "Skip nested parent copy: $src"
-        append_map "$src" "-" "-" "skipped-nested-parent"
-        return 0
-      fi
-      ;;
-  esac
+  # Only the server disks. Parents are read while their children are flattened.
+  if ! lab_is_server "$base"; then
+    log "Not a server disk, not converted: $src"
+    append_map "$src" "-" "-" "skipped-not-server"
+    return 0
+  fi
 
   log "Converting: $src"
   started="$(date +%s)"
@@ -172,6 +172,7 @@ convert_one() {
     else
       qemu-img convert -p -f vhdx -O "$FORMAT" "$flat" "$out"
     fi
+    rm -f -- "$flat"
     append_map "$src" "$flat" "$out" "$method"
   fi
 

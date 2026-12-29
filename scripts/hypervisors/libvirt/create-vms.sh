@@ -210,7 +210,7 @@ while IFS=$'\t' read -r name role memory_mb cpus disk nic1 nic2 notes || [[ -n "
 done <"$TOPOLOGY_FILE"
 
 if [[ "$SMOKE" -eq 0 ]]; then
-  log "Skipping smoke boot. Stage 5 starts the lab and waits for the QEMU guest agent."
+  log "Skipping smoke boot. Stage 4 starts the servers and waits for the QEMU guest agent."
 fi
 if [[ "$SMOKE" -eq 1 && ${#created[@]} -gt 0 ]]; then
   smoke_target=""

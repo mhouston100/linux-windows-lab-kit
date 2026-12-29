@@ -22,7 +22,7 @@ Disk format is VDI. The field is visible and locked. Guest OS ids are in `config
 | `VBoxManage` | Create, start, stop, and inspect the lab VMs |
 | `qemu-nbd`, `ntfs-3g` | Mount a guest disk to plant Guest Additions |
 
-The menu asks for your sudo password on this computer once, before a run that includes stage 3 or stage 5. The password is sent only to sudo, then dropped. It is not stored, and it is not the lab account password. A root helper then accepts only the disk-mount commands for the rest of that run.
+The menu asks for your sudo password on this computer once, before a run that includes stage 3, 4 or 7. The password is sent only to sudo, then dropped. It is not stored, and it is not the lab account password. A root helper then accepts only the disk-mount commands for the rest of that run.
 
 ## Networks and disks
 
@@ -32,13 +32,13 @@ Stage 2 writes `tmp/convert/HYD-DC1.vdi` and the same for CM and the gateway. Th
 
 Stage 3 copies that VDI into `VM_ROOT/<name>/` with `cp --reflink=always`, then gives the copy a new disk UUID. A hardlink would keep the original UUID, and VirtualBox refuses to register the same UUID at two paths. The copy is cheap on btrfs because of the reflink. Each VM is registered under `VM_ROOT`, given the memory and CPU count from the topology, and set to EFI. The disk is attached on SATA.
 
-Clients (stage 7) each get a reflink copy of `tmp/convert/WindowsParent.vdi` under `VM_ROOT/<name>/`, with a new disk UUID. They are EFI with a TPM 2.0 and Secure Boot with the Microsoft keys (`modifynvram ... enrollmssignatures`), which needs VirtualBox 7. Guest control logs on to a client as its local Administrator; to a server as the lab's domain account.
+Clients (stage 7) each get a reflink copy of `tmp/convert/WindowsParent.vdi` under `VM_ROOT/<name>/`, with a new disk UUID. They are EFI with a TPM 2.0 and Secure Boot with the Microsoft keys (`modifynvram ... enrollmssignatures`), which needs VirtualBox 7; stage 7 checks the version before it changes anything. Guest control logs on to a client as its local Administrator; to a server as the lab's domain account.
 
 If the VM already exists and its disk is attached, creation is skipped. `--force` unregisters it and creates it again. If the VM exists without that disk, the disk is attached and creation is not repeated.
 
 ## Guest Additions
 
-Stage 3 on its own boots HYD-GW1 headless after the VMs exist. Before that boot, the backend mounts the new disk and plants Guest Additions. A full run (`a` or `all`) skips that boot. Stage 5 plants the additions on each powered-off server and starts the lab, so the gateway is not booted twice.
+Stage 3 on its own boots HYD-GW1 headless after the VMs exist. Before that boot, the backend mounts the new disk and plants Guest Additions. A full run (`a` or `all`) skips that boot. Stage 4 plants the additions on each powered-off server and starts the servers, so the gateway is not booted twice. Once a VM has a snapshot its disk is a differencing image, and the offline plant is skipped; the snapshot was taken after the additions ran.
 
 The plant is a copy of the installer and `install-guest-additions.ps1` under `C:\Windows\Temp\vbox-ga` on the guest, plus `first-boot.ps1` under `C:\Windows\Temp\lab-kit`, a one-time autologon of `LabAdmin`, and a RunOnce entry that runs first-boot. First-boot sets the kit LAN addresses, RRAS, and DHCP options, then runs the additions installer. The installer adds the VirtualBox publisher certificate, runs `VBoxWindowsAdditions-amd64.exe` silently, clears the stored password, and reboots. The script then waits until VirtualBox reports the additions service (up to 30 minutes by default). A reboot during that wait is expected. When the service reports in, the script turns on auto-resize of the guest display, the shared clipboard, and drag-and-drop. When stage 3 does boot a VM, that VM is HYD-GW1, and it is powered off after the additions service reports in.
 

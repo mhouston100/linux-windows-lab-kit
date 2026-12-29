@@ -84,8 +84,8 @@ for name in "${NAMES[@]}"; do
     --vcpus "$cpus" \
     --cpu host-passthrough \
     --machine q35 \
-    --boot "uefi,firmware.feature0.name=secure-boot,firmware.feature0.enabled=yes,firmware.feature1.name=enrolled-keys,firmware.feature1.enabled=no" \
-    --tpm "backend.type=emulator,backend.version=2.0,model=tpm-crb" \
+    --boot "$LV_CLIENT_BOOT" \
+    --tpm "$LV_CLIENT_TPM" \
     --clock "offset=timezone,xpath0.set=./@timezone=${LAB_TIMEZONE}" \
     --os-variant win11 \
     --disk "path=${child},format=qcow2,bus=sata" \

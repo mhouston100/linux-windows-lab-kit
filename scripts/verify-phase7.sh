@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Phase 7 checkpoint: every client in LAB_CLIENTS exists, is running, and was
-# checked after its build (VerifiedDate in the kit's build record).
+# Stage 7 checkpoint: every client in LAB_CLIENTS exists, is running, and was
+# checked after its build (VerifiedDate in the kit's build record). Sets
+# clients-built.ok.
 
 set -euo pipefail
 # shellcheck source=lib/config.sh
@@ -10,7 +11,7 @@ load_config 0
 hv_load
 
 failed=0
-log "Phase 7 verification"
+log "Stage 7 verification"
 while IFS= read -r name; do
   if ! hv_vm_exists "$name"; then
     if lab_client_wanted "$name"; then
@@ -35,7 +36,7 @@ while IFS= read -r name; do
 done < <(lab_client_names)
 
 if [[ "$failed" -ne 0 ]]; then
-  die "Phase 7 verification failed"
+  die "Stage 7 checkpoint failed"
 fi
-marker_set "${MARKERS_DIR}/phase7.ok"
-log "Phase 7 checkpoint OK"
+marker_set "${MARKERS_DIR}/clients-built.ok"
+log "Stage 7 checkpoint PASSED"

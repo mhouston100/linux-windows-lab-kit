@@ -2,7 +2,8 @@
 # Unpack one lab kit without copying Microsoft files into the git repo.
 #
 #   zip       Unzip --kit into DEST/source/extract (zpaq archive, setup.exe, zpaq.exe)
-#   zpaq      Unpack that archive into DEST/tmp/zpaq. This is the long step.
+#   zpaq      Unpack that archive into DEST/tmp/zpaq, without WindowsParent.vhdx
+#             (clients only; scripts/client-disk.sh). This is the long step.
 #   setup     Pull resources out of setup.exe with 7z. Do not launch it under Wine.
 #   organize  Symlink disks and VM folders into DEST/tmp/organized and write an inventory
 #
@@ -133,9 +134,11 @@ extract_zpaq() {
   # Use -to so Wine/zpaq cannot spill into the wrong CWD (seen extracting into /virtualmachines/).
   # The marker is written only after this returns. An interrupt leaves it unset,
   # so the next run extracts again.
-  if ! run_zpaq x "$archive" -f -s1 -to "${ZPAQ_DIR}/"; then
+  # WindowsParent.vhdx is only for clients: the client track extracts it when
+  # a client is wanted (scripts/client-disk.sh).
+  if ! run_zpaq x "$archive" -f -s1 -to "${ZPAQ_DIR}/" -not WindowsParent.vhdx; then
     warn "zpaq with -s1 failed; retrying without summary flag"
-    run_zpaq x "$archive" -f -to "${ZPAQ_DIR}/" || die "ZPAQ extract failed"
+    run_zpaq x "$archive" -f -to "${ZPAQ_DIR}/" -not WindowsParent.vhdx || die "ZPAQ extract failed"
   fi
 
   local count

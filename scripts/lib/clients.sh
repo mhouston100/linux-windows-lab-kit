@@ -202,3 +202,30 @@ Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\LabKit' -Name VerifiedDate -Value (Get-
 "CLIENT: ok \$(\$cs.Name) \$(if (\$cs.PartOfDomain) { \$cs.Domain } else { 'workgroup ' + \$cs.Workgroup })"
 PS
 }
+
+# --- Client work ------------------------------------------------------------------
+
+# The clients this run builds, one per line: every wanted client
+# (LAB_CLIENTS) that does not exist, plus every existing client named for a
+# rebuild. Needs hv_load; validate the lists first (lab_rebuild_names,
+# lab_wanted_clients) so a bad name stops the caller.
+lab_client_targets() {
+  local name
+  while IFS= read -r name; do
+    if hv_vm_exists "$name"; then
+      lab_rebuild_wanted "$name" && printf '%s\n' "$name"
+    elif lab_client_wanted "$name" || lab_rebuild_wanted "$name"; then
+      printf '%s\n' "$name"
+    fi
+  done < <(lab_client_names)
+  return 0
+}
+
+# Stop the client track unless the servers are complete (stage 5).
+lab_require_servers_complete() {
+  local problems
+  if ! problems="$(lab_servers_complete)"; then
+    while IFS= read -r line; do warn "$line"; done <<<"$problems"
+    die "The servers are not complete. Finish the server track (stages 1-5) before building clients."
+  fi
+}

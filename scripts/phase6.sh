@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Phase 6: prove cleanup refuses to delete anything unless --yes is passed.
-# This script does not remove VMs, tmp, or the kit ZIP. To actually reclaim
-# disk, run cleanup-lab.sh with an explicit target and --yes.
-# Exit 0 when those safety checks pass and the lab is still present.
+# Stage 6 (client track): the client disk. When a client is to be built,
+# extract and convert WindowsParent (client-disk.sh). With no client to build
+# nothing is extracted or converted. Needs the servers complete (stage 5).
+# Exit 0 when verify-phase6.sh passes.
 
 set -euo pipefail
 # shellcheck source=lib/config.sh
@@ -18,11 +18,8 @@ usage() {
   cat <<EOF
 Usage: phase6.sh [--kit ZIP] [--dest DIR]
 
-Verifies cleanup-lab.sh safety (refuses without --yes; does not delete).
-
-To actually reclaim space (explicit):
-  ./scripts/cleanup-lab.sh --reset --yes
-  # or finer: --all-work / --vms / --tmp / --convert / --identity
+Extracts and converts WindowsParent when a client is to be built (LAB_CLIENTS,
+or a client named for a rebuild). Otherwise nothing is done.
 
 $(lab_path_help)
 EOF
@@ -42,10 +39,21 @@ done
 
 load_config 0
 require_virtio_iso
-log "Phase 6 — Cleanup safety verification"
+hv_load
+log "Stage 6 — the client disk"
 print_checklist
 
-cd "$ROOT_DIR"
+lab_rebuild_names >/dev/null
+lab_wanted_clients >/dev/null
+mapfile -t targets < <(lab_client_targets)
+if [[ "${#targets[@]}" -eq 0 ]]; then
+  log "No clients to build: WindowsParent is not extracted or converted."
+else
+  lab_require_servers_complete
+  log "Clients to build: ${targets[*]}"
+  cd "$ROOT_DIR"
+  "${SCRIPTS_DIR}/client-disk.sh" --no-prompt
+fi
 "${SCRIPTS_DIR}/verify-phase6.sh"
 
 print_checklist

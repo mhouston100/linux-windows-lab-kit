@@ -147,7 +147,17 @@ class StageTests(unittest.TestCase):
             loaded = load_config(root, dest=str(root / "dest"))
             chosen, blocked = stages_to_run(loaded)
             self.assertEqual(blocked, "")
-            self.assertEqual([stage.number for stage in chosen], [1, 2, 3, 4, 5, 6, 7])
+            self.assertEqual([stage.number for stage in chosen], [1, 2, 3, 4, 5, 6, 7, 8])
+            servers, _ = stages_to_run(loaded, "servers")
+            self.assertEqual([stage.number for stage in servers], [1, 2, 3, 4, 5])
+            # The client track waits for the servers to be complete.
+            clients, why = stages_to_run(loaded, "clients")
+            self.assertEqual(clients, [])
+            self.assertIn("servers complete", why)
+            loaded.markers_dir.mkdir(parents=True)
+            (loaded.markers_dir / "servers-complete.ok").write_text("ok\n", encoding="utf-8")
+            clients, why = stages_to_run(loaded, "clients")
+            self.assertEqual([stage.number for stage in clients], [6, 7, 8])
 
     def test_next_stage_starts_at_one_and_moves_forward(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -356,7 +366,7 @@ class CheckboxTests(unittest.IsolatedAsyncioTestCase):
             env.write_text("LAB_DOMAIN=Corp\n", encoding="utf-8")
             example.write_text("LAB_DOMAIN=Corp\n", encoding="utf-8")
             app = LabApp(load_config(root), [])
-            async with app.run_test(size=(110, 36)) as pilot:
+            async with app.run_test(size=(120, 48)) as pilot:
                 from textual.widgets import Input
 
                 box = app.query_one("#parallel", Checkbox)
@@ -397,8 +407,8 @@ class CheckboxTests(unittest.IsolatedAsyncioTestCase):
             app_module.run_script = fake_run
             try:
                 app = LabApp(load_config(root, dest=str(root / "dest")), [])
-                async with app.run_test(size=(110, 36)) as pilot:
-                    self.assertEqual(str(app.query_one("#run-next").label), "Run Next (Stage 1)")
+                async with app.run_test(size=(120, 48)) as pilot:
+                    self.assertEqual(str(app.query_one("#run-next").label), "Run next (1)")
                     work = app.query_one("#work", Input)
                     disk = app.query_one("#hv-disk-format", Input)
                     vm_dir = app.query_one("#hv-vm-dir", Input)
@@ -1068,7 +1078,7 @@ class ProxmoxUiTests(unittest.IsolatedAsyncioTestCase):
             try:
                 app = LabApp(loaded, [])
                 async with app.run_test(size=(120, 60)) as pilot:
-                    self.assertEqual(str(app.query_one("#run-next").label), "Run Next (Stage 3)")
+                    self.assertEqual(str(app.query_one("#run-next").label), "Run next (3)")
                     class FakeHelper:
                         env = {"GA_ROOT_DIR": "/nowhere", "GA_PRIV_HOLD": "1"}
                         stopped = False
@@ -1742,10 +1752,11 @@ class DnsForwarderTests(unittest.IsolatedAsyncioTestCase):
 
 
 class FinalStateTests(unittest.IsolatedAsyncioTestCase):
-    def test_stage_five_starts_the_lab_and_does_not_stop_it(self) -> None:
+    def test_stage_four_starts_the_servers_and_does_not_stop_them(self) -> None:
         repo = Path(__file__).resolve().parents[2]
-        verify = (repo / "scripts" / "verify-phase5.sh").read_text(encoding="utf-8")
+        verify = (repo / "scripts" / "verify-phase4.sh").read_text(encoding="utf-8")
         self.assertIn('lab-ctl.sh" start', verify)
+        self.assertIn("--servers", verify)
         self.assertNotIn('lab-ctl.sh" stop', verify)
         self.assertNotIn("lab-stopped.done", (repo / "scripts" / "lib" / "status.sh").read_text(encoding="utf-8"))
 
@@ -1790,18 +1801,18 @@ class FinalStateTests(unittest.IsolatedAsyncioTestCase):
             env = config_dir / "lab.env"
             iso = root / "virtio-win.iso"
             iso.write_bytes(b"iso")
-            # libvirt: stage 5 mounts nothing, so no sudo prompt.
+            # libvirt: stage 4 mounts nothing, so no sudo prompt.
             env.write_text(f"LAB_DOMAIN=Corp\nHYPERVISOR=libvirt\nLIBVIRT_VIRTIO_ISO={iso}\n", encoding="utf-8")
             (config_dir / "lab.env.example").write_text("LAB_DOMAIN=Corp\n", encoding="utf-8")
             loaded = load_config(root, dest=str(root / "dest"))
             loaded.markers_dir.mkdir(parents=True)
-            for number in range(1, 5):
+            for number in range(1, 4):
                 (loaded.markers_dir / f"phase{number}.ok").write_text("ok\n", encoding="utf-8")
             original = app_module.run_script
             app_module.run_script = fake_run
             try:
                 app = LabApp(loaded, [])
-                async with app.run_test(size=(110, 40)) as pilot:
+                async with app.run_test(size=(120, 48)) as pilot:
                     box = app.query_one("#final-state", Checkbox)
                     self.assertTrue(box.value)
                     box.value = False
@@ -1812,7 +1823,7 @@ class FinalStateTests(unittest.IsolatedAsyncioTestCase):
                     await pilot.pause(0.5)
             finally:
                 app_module.run_script = original
-            self.assertEqual(calls, ["phase5.sh", "lab-finish.sh"])
+            self.assertEqual(calls, ["phase4.sh", "lab-finish.sh"])
 
 
 class IdentityTests(unittest.TestCase):
@@ -1908,7 +1919,8 @@ class BuildPlanTests(unittest.TestCase):
         self.assertEqual(plan.build, ["HYD-GW1"])
         self.assertEqual(plan.rebuild, [])
         self.assertEqual(plan.env(), {})
-        self.assertEqual([stage.number for stage in stages_to_reopen(plan)], [3, 4, 5, 6, 7])
+        # Only the server track: the clients are untouched.
+        self.assertEqual([stage.number for stage in stages_to_reopen(plan)], [3, 4, 5])
 
     def test_ticked_vms_are_rebuilt_but_never_the_dc_alone(self) -> None:
         rows = [_row("HYD-DC1", "running"), _row("HYD-GW1", "poweroff"), _row("HYD-CM1", "running")]
@@ -1955,12 +1967,13 @@ class BuildPlanTests(unittest.TestCase):
             (root / "config").mkdir()
             loaded = load_config(root, dest=str(root / "dest"))
             loaded.markers_dir.mkdir(parents=True)
-            for marker in ("phase2.ok", "phase3.ok", "create-vms.done", "phase5.ok"):
+            for marker in ("phase2.ok", "phase3.ok", "create-vms.done", "servers-complete.ok", "clients-built.ok"):
                 (loaded.markers_dir / marker).write_text("ok\n", encoding="utf-8")
             plan = plan_build([_row("HYD-DC1", "running"), _row("HYD-GW1", "missing")], set(), "HYD-DC1")
             removed = reopen_stages(loaded, stages_to_reopen(plan))
-            self.assertEqual(sorted(path.name for path in removed), ["create-vms.done", "phase3.ok", "phase5.ok"])
+            self.assertEqual(sorted(path.name for path in removed), ["create-vms.done", "phase3.ok", "servers-complete.ok"])
             self.assertTrue((loaded.markers_dir / "phase2.ok").is_file())
+            self.assertTrue((loaded.markers_dir / "clients-built.ok").is_file())
 
 
 class RebuildShellTests(unittest.TestCase):
@@ -2117,6 +2130,54 @@ class ClientTests(unittest.TestCase):
         env.update(extra or {})
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
 
+    def test_servers_complete_needs_each_server_built_checked_and_snapshotted(self) -> None:
+        fakes = ('hv_vm_exists() { [[ " $EXISTING " == *" $1 "* ]]; }; '
+                 'hv_snapshot_has() { [[ " $SNAPPED " == *" $1 "* ]]; }; ')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tmp").mkdir()
+            (root / "tmp" / "vm-builds.tsv").write_text(
+                "HYD-DC1\tb\tg\t2026-12-29T10:00:00+11:00\tlabkit-clean@x\n"
+                "HYD-GW1\tb\tg\t2026-12-29T10:00:00+11:00\t-\n"
+                "HYD-CM1\tb\tg\t-\t-\n",
+                encoding="utf-8",
+            )
+            run = self._bash(root, fakes + 'lab_servers_complete; echo "rc=$?"',
+                             {"EXISTING": "HYD-DC1 HYD-GW1 HYD-CM1", "SNAPPED": ""})
+            self.assertIn("HYD-GW1 has no labkit-clean snapshot", run.stdout)
+            self.assertIn("HYD-CM1 was not checked", run.stdout)
+            self.assertNotIn("HYD-DC1", run.stdout.replace("rc=", ""))
+            # A snapshot already in the hypervisor counts; snapshots off needs only the checks.
+            snapped = self._bash(root, fakes + 'lab_servers_complete || true',
+                                 {"EXISTING": "HYD-DC1 HYD-GW1 HYD-CM1", "SNAPPED": "HYD-GW1"})
+            self.assertNotIn("HYD-GW1", snapped.stdout)
+            off = self._bash(root, fakes + 'lab_servers_complete || true',
+                             {"EXISTING": "HYD-DC1 HYD-GW1", "SNAPPED": "", "LAB_SNAPSHOTS": "off"})
+            self.assertIn("HYD-CM1 is not built", off.stdout)
+            self.assertNotIn("snapshot", off.stdout)
+
+    def test_client_targets_are_missing_wanted_clients_and_rebuilds(self) -> None:
+        fakes = 'hv_vm_exists() { [[ " $EXISTING " == *" $1 "* ]]; }; '
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._bash(Path(tmp), fakes + "lab_client_targets",
+                             {"EXISTING": "HYD-CLIENT1 HYD-CLIENT2", "LAB_CLIENTS": "HYD-CLIENT1,HYD-CLIENT3",
+                              "LAB_REBUILD": "HYD-CLIENT2"})
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(run.stdout.split(), ["HYD-CLIENT2", "HYD-CLIENT3"])
+
+    def test_client_build_checks_before_deleting_and_removes_unfinished_clients(self) -> None:
+        repo = Path(__file__).resolve().parents[2]
+        text = (repo / "scripts" / "build-clients.sh").read_text(encoding="utf-8")
+        text = text[text.index("set -euo pipefail"):]  # the code, not the header
+        order = [text.index(marker) for marker in (
+            "lab_require_servers_complete", "lab_check_memory", "hv_client_preflight",
+            "trap remove_unfinished EXIT", "lab_rebuild_apply clients", "create-clients.sh",
+        )]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("first-boot.log", text)
+        extract = (repo / "scripts" / "extract-lab.sh").read_text(encoding="utf-8")
+        self.assertEqual(extract.count("-not WindowsParent.vhdx"), 2)
+
     def test_answer_file_is_valid_xml_with_the_short_name(self) -> None:
         import xml.etree.ElementTree as ET
 
@@ -2197,7 +2258,7 @@ class ClientTests(unittest.TestCase):
         plan = plan_build(rows, set(), "HYD-DC1")
         self.assertEqual(plan.build, ["HYD-CLIENT2"])
         self.assertFalse(plan.servers)
-        self.assertEqual([stage.number for stage in stages_to_reopen(plan)], [7])
+        self.assertEqual([stage.number for stage in stages_to_reopen(plan)], [6, 7, 8])
 
 
 class DhcpReservationTests(unittest.TestCase):
@@ -2246,7 +2307,8 @@ class SnapshotTests(unittest.TestCase):
             'echo "$*" >> "$FAKE_VIRSH_LOG"\n'
             'case "$3" in\n'
             '  dominfo) [[ "$4" == HYD-DC1 || "$4" == HYD-CM1 ]] && exit 0; exit 1;;\n'
-            '  domstate) [[ "$4" == HYD-DC1 || "$4" == HYD-CM1 ]] && { echo running; exit 0; }; exit 1;;\n'
+            '  domstate) [[ "$4" == HYD-DC1 || "$4" == HYD-CM1 ]] && { echo "shut off"; exit 0; }; exit 1;;\n'
+            '  domblklist) printf " Type   Device   Target   Source\\n file   disk     sda      /vm/$4.qcow2\\n"; exit 0;;\n'
             '  snapshot-list) exit 0;;\n'
             '  version) echo "Running against daemon: 12.10.0"; exit 0;;\n'
             "esac\nexit 0\n",
@@ -2282,7 +2344,7 @@ class SnapshotTests(unittest.TestCase):
             other = self._run(root, ["revert", "HYD-GW1"])
             self.assertIn("does not exist", other.stderr)
 
-    def test_auto_only_takes_vms_checked_in_this_run(self) -> None:
+    def test_auto_takes_checked_vms_of_one_track_and_records_them(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             builds = root / "work" / "tmp" / "vm-builds.tsv"
@@ -2295,23 +2357,33 @@ class SnapshotTests(unittest.TestCase):
             )
             run = self._run(root, ["snapshot", "--help"])
             self.assertIn("labkit-clean", run.stdout)
-            auto = subprocess.run(
-                ["bash", str(Path(__file__).resolve().parents[2] / "scripts" / "lab-snapshot.sh"), "auto"],
-                capture_output=True, text=True, check=False, timeout=60,
-                env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "LAB_ENV_FILE": str(root / "lab.env"),
-                     "LAB_NONINTERACTIVE": "1", "FAKE_VIRSH_LOG": str(root / "virsh.log"),
-                     "LAB_RUN_STARTED": "2026-12-29T09:00:00+11:00"},
-            )
-            self.assertEqual(auto.returncode, 0, auto.stderr)
-            self.assertIn("No newly built VMs to snapshot", auto.stdout)
-            off = subprocess.run(
-                ["bash", str(Path(__file__).resolve().parents[2] / "scripts" / "lab-snapshot.sh"), "auto"],
-                capture_output=True, text=True, check=False, timeout=60,
-                env={**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "LAB_ENV_FILE": str(root / "lab.env"),
-                     "LAB_NONINTERACTIVE": "1", "FAKE_VIRSH_LOG": str(root / "virsh.log"), "LAB_SNAPSHOTS": "off"},
-            )
+            script = str(Path(__file__).resolve().parents[2] / "scripts" / "lab-snapshot.sh")
+            env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "LAB_ENV_FILE": str(root / "lab.env"),
+                   "LAB_NONINTERACTIVE": "1", "FAKE_VIRSH_LOG": str(root / "virsh.log")}
+            env.pop("LAB_SNAPSHOTS", None)
+            bare = subprocess.run(["bash", script, "auto"], capture_output=True, text=True, check=False, env=env, timeout=60)
+            self.assertNotEqual(bare.returncode, 0)
+            self.assertIn("auto servers|clients", bare.stderr)
+            # Clients: none exist, nothing to do.
+            clients = subprocess.run(["bash", script, "auto", "clients"], capture_output=True, text=True,
+                                     check=False, env=env, timeout=60)
+            self.assertEqual(clients.returncode, 0, clients.stderr)
+            self.assertIn("already has its labkit-clean snapshot", clients.stdout)
+            # Servers: DC1 was checked, CM1 was not.
+            servers = subprocess.run(["bash", script, "auto", "servers"], capture_output=True, text=True,
+                                     check=False, env=env, timeout=60)
+            self.assertEqual(servers.returncode, 0, servers.stderr)
+            log = (root / "virsh.log").read_text(encoding="utf-8")
+            self.assertIn("snapshot-create-as --domain HYD-DC1", log)
+            self.assertNotIn("snapshot-create-as --domain HYD-CM1", log)
+            self.assertRegex(builds.read_text(encoding="utf-8"), r"HYD-DC1\t.*\tlabkit-clean@")
+            # A second run finds nothing left to snapshot.
+            again = subprocess.run(["bash", script, "auto", "servers"], capture_output=True, text=True,
+                                   check=False, env=env, timeout=60)
+            self.assertIn("already has its labkit-clean snapshot", again.stdout)
+            off = subprocess.run(["bash", script, "auto", "servers"], capture_output=True, text=True,
+                                 check=False, env={**env, "LAB_SNAPSHOTS": "off"}, timeout=60)
             self.assertIn("no labkit-clean snapshots", off.stdout)
-            self.assertNotIn("snapshot-create", (root / "virsh.log").read_text(encoding="utf-8"))
 
 
 class TerminalLookTests(unittest.TestCase):

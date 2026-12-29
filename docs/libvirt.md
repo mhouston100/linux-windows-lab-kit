@@ -37,7 +37,7 @@ Day-to-day control: `HYPERVISOR=libvirt ./scripts/lab-ctl.sh start|stop|status|h
 
 HYD-CM1 boots with SQL Server, Configuration Manager and WSUS held (disabled on the disk by stage 3, see `config/hypervisors/proxmox/hold-services.tsv`). `HYPERVISOR=libvirt ./scripts/lab-ctl.sh restore-services` runs `C:\Windows\Temp\pve-ga\restore-held-services.ps1` in every running guest through the guest agent (`guest-exec`, polled with `guest-exec-status`). It puts back the saved start types and starts the services, database first. Guests with nothing held report "Nothing to restore." It is safe to run again when a service did not start the first time.
 
-`lab-ctl.sh set-dns` sets the DC's DNS forwarders from `LAB_DNS_FORWARDERS` through the guest agent and clears its cache. `start` runs it after the last guest is up. See the Stage 5 notes in the README.
+`lab-ctl.sh set-dns` sets the DC's DNS forwarders from `LAB_DNS_FORWARDERS` through the guest agent and clears its cache. `start` runs it after the last guest is up. See the stage 4 notes in the README.
 
 ## Host
 
@@ -47,7 +47,7 @@ Packages: `libvirt`, `qemu-desktop`, `virt-install`, `edk2-ovmf`, `dnsmasq`, and
 sudo systemctl enable --now virtqemud.socket virtnetworkd.socket virtnodedevd.socket virtstoraged.socket virtlogd.socket virtlockd.socket
 ```
 
-Clients (stage 7) are qcow2 children of one read-only copy of `WindowsParent` at `VM_ROOT/HYD-WindowsParent/WindowsParent.qcow2`. Each client is `q35` with UEFI Secure Boot (the firmware with the Microsoft keys enrolled, picked by virt-install) and an emulated TPM 2.0 (`tpm-crb`, swtpm). Deleting a client also drops its TPM state (`virsh undefine --nvram --tpm`). Host memory is read from `/proc/meminfo` for a local URI and `virsh nodememstats` for another.
+Clients (stage 7) are qcow2 children of one read-only copy of `WindowsParent` at `VM_ROOT/HYD-WindowsParent/WindowsParent.qcow2`. Each client is `q35` with the Secure Boot build of OVMF (libvirt picks it, and turns SMM on; no keys are enrolled, because stock packages such as Arch's `edk2-ovmf` ship no enrolled variables file, and Windows boots without them) and an emulated TPM 2.0 (`tpm-crb`, swtpm). Before stage 7 changes anything it checks for `swtpm` and defines a throwaway domain (`HYD-labkit-probe`, no disk, never started) to prove that firmware is there, then removes it. Deleting a client also drops its TPM state (`virsh undefine --nvram --tpm`). Host memory is read from `/proc/meminfo` for a local URI and `virsh nodememstats` for another.
 
 **Test connection** opens the URI, checks `/dev/kvm`, and looks for the `default` network. It does not create a guest.
 

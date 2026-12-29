@@ -32,7 +32,7 @@ CorpNet is the lab LAN. Only the gateway has a second adapter, so the lab can re
 
 The domain, account, and network names come from configuration. The defaults are domain `Corp`, user `LabAdmin`, prefix `HYD`, and network `CorpNet`. The password is whatever you set in `config/lab.env`. The scripts never print it and the file is gitignored.
 
-Client VMs (two domain-joined and two workgroup Windows 11 machines built from `WindowsParent`) are built in stage 7 when they are ticked in the menu. Bare-metal Autopilot and OSD seats in the original guide are out of scope, and so is the Configuration Manager client on the lab clients (install or push it after the build).
+Client VMs (two domain-joined and two workgroup Windows 11 machines built from `WindowsParent`) are built by the client track when they are ticked in the menu. Bare-metal Autopilot and OSD seats in the original guide are out of scope, and so is the Configuration Manager client on the lab clients (install or push it after the build).
 
 ## What a run actually does
 
@@ -40,16 +40,18 @@ Client VMs (two domain-joined and two workgroup Windows 11 machines built from `
 
 | Key | Action |
 |-----|--------|
-| `a` | Run every stage that has not passed yet, in order. Stage 3 does not boot a VM |
+| `a` | Run every stage that has not passed yet, in order: the server track, then the client track. Stage 3 does not boot a VM |
+| `s` | Run the server track (stages 1–5) |
+| `l` | Run the client track (stages 6–8). It needs the servers complete |
 | `n` | Run the next unfinished stage, starting at stage 1. Stage 3 boots the gateway briefly |
 | `c` | Reset this lab, after you confirm |
 | `q` | Leave the menu |
 
-The screen is a stack of titled boxes. Hypervisor choice is first, with VirtualBox in the first spot. The next box is that platform's settings. Under it are the lab settings: kit, work directory, domain, account, password, Parallel disks, and Leave lab running after build. Fields you can change are text boxes. Fields you cannot change are plain text. Parallel disks is on unless you turn it off. It converts independent server disks at the same time. The machines still boot one after another. Leave lab running after build is on by default; clear it to have the run stop the lab when it finishes (`LAB_FINAL_STATE=off`). Leaving a field writes `config/lab.env`. A blank password keeps the current one, and the password is never shown. Progress for each stage stays on the screen, with Run all, Run next, Reset, and Quit underneath, then the live log. While a stage is running, the settings stay as they were when the stage started. The same lines are appended to `tmp/lab.log` under the work directory (default `/virtualmachines/tmp/lab.log`). That file stays when you quit and when you reset the lab. Interrupt a running stage and the menu comes back; the stage's marker is left unset, so the next run retries it.
+The screen is a stack of titled boxes. Hypervisor choice is first, with VirtualBox in the first spot. The next box is that platform's settings. Under it are the lab settings: kit, work directory, domain, account, password, Parallel disks, and Leave lab running after build. Fields you can change are text boxes. Fields you cannot change are plain text. Parallel disks is on unless you turn it off. It converts independent server disks at the same time. The machines still boot one after another. Leave lab running after build is on by default; clear it to have the run stop the lab when it finishes (`LAB_FINAL_STATE=off`). Leaving a field writes `config/lab.env`. A blank password keeps the current one, and the password is never shown. Progress for each stage stays on the screen, grouped by track, with Run all, Servers, Clients, Run next, Reset, and Quit underneath, then the live log. While a stage is running, the settings stay as they were when the stage started. The same lines are appended to `tmp/lab.log` under the work directory (default `/virtualmachines/tmp/lab.log`). That file stays when you quit and when you reset the lab. Interrupt a running stage and the menu comes back; the stage's marker is left unset, so the next run retries it.
 
-Under the lab settings is the VM grid: servers on the left, clients on the right, each with its state and build date. A missing server is always built, so its box is ticked and locked. Tick an existing VM to delete it and build it again in the next run; that choice is not saved. The domain controller cannot be ticked once it exists. A client is built when its box is ticked while it is missing; that choice is saved as `LAB_CLIENTS`. Run all and Run next then rerun only the stages that the missing or ticked VMs need. Conversion skips disks that are already there and creation skips VMs that exist, so nothing else is touched. Before anything is deleted, the menu lists what will be rebuilt and asks. If the domain controller is missing while other lab VMs still exist, the menu offers **Rebuild all** (every lab VM is deleted and the whole lab is built again: a new domain) or **Cancel**.
+Under the lab settings is the VM grid: servers on the left, clients on the right, each with its state and build date. A missing server is always built, so its box is ticked and locked. Tick an existing VM to delete it and build it again in the next run; that choice is not saved. The domain controller cannot be ticked once it exists. A client is built when its box is ticked while it is missing; that choice is saved as `LAB_CLIENTS`. Run all and Run next then rerun only the stages that the missing or ticked VMs need: a server reopens the server track from stage 3 (stage 2 too when its converted disk is gone), a client reopens the client track. Conversion skips disks that are already there and creation skips VMs that exist, so nothing else is touched. Before anything is deleted, the menu lists what will be rebuilt and asks. If the domain controller is missing while other lab VMs still exist, the menu offers **Rebuild all** (every lab VM is deleted and the whole lab is built again: a new domain) or **Cancel**.
 
-The menu asks for sudo only when a stage mounts a guest disk here (VirtualBox stages 3 and 5; Proxmox and libvirt stage 3). Stage 3 plants `scripts/guest/first-boot.ps1` plus the guest tools. On first logon that script sets CorpNet addresses, RRAS NAT on the gateway, and DHCP options on the DC (`config/guest-network.tsv`), then installs Guest Additions or qemu-ga.
+The menu asks for sudo only when a stage mounts a guest disk here (VirtualBox stages 3, 4 and 7; Proxmox and libvirt stages 3 and 7). Stage 3 plants `scripts/guest/first-boot.ps1` plus the guest tools. On first logon that script sets CorpNet addresses, RRAS NAT on the gateway, and DHCP options on the DC (`config/guest-network.tsv`), then installs Guest Additions or qemu-ga.
 
 From a shell without a terminal, `./scripts/lab.sh` prints the checklist and exits 0 only when every marker is present.
 
@@ -57,13 +59,15 @@ From a shell without a terminal, `./scripts/lab.sh` prints the checklist and exi
 ./scripts/lab.sh
 ./scripts/lab.sh --kit /virtualmachines/Kit/Original/Win11_25H2_Lab.zip --dest /virtualmachines
 ./scripts/lab.sh phase1 --no-prompt
+./scripts/lab.sh servers --no-prompt
+./scripts/lab.sh clients --no-prompt
 ./scripts/lab.sh all --no-prompt
 ./scripts/lab.sh status
 ```
 
-`--rebuild HYD-CM1[,NAME]` deletes those VMs and builds them again; `--rebuild-all` rebuilds every lab VM. `all` and `phaseN` also build every missing server and every client in `LAB_CLIENTS`, and refuse to start when the domain controller is missing but other lab VMs exist, unless `--rebuild-all` is given. `./scripts/lab-vms.sh` prints the state of every lab VM.
+`--rebuild HYD-CM1[,NAME]` deletes those VMs and builds them again; `--rebuild-all` rebuilds every lab VM. `all`, `servers`, `clients` and `phaseN` also build every missing server and every client in `LAB_CLIENTS`, and refuse to start when the domain controller is missing but other lab VMs exist, unless `--rebuild-all` is given. `./scripts/lab-vms.sh` prints the state of every lab VM.
 
-`phaseN` uses the same dependency rules and exits 1 when the stage is blocked or the script fails. `all` walks stages 1–7, skips stages that already passed, and stops on the first failure. Stage 5 powers the VMs on and leaves them running. A run that reaches stage 5 ends with `scripts/lab-finish.sh`, which applies `LAB_FINAL_STATE`: `on` (the default) leaves the lab running, `off` stops it. `--leave-off` or `--leave-running` overrides the setting for one run. Stage 6 only checks that cleanup refuses to delete anything; it does not delete the lab. Stage 7 builds the selected clients; with none selected it passes at once.
+`phaseN` uses the same dependency rules and exits 1 when the stage is blocked or the script fails. `all` walks stages 1–8, skips stages that already passed, and stops on the first failure; `servers` and `clients` do the same for one track. A run that starts the lab (stage 4 on) ends with `scripts/lab-finish.sh`, which applies `LAB_FINAL_STATE`: `on` (the default) leaves the lab running, `off` stops it. `--leave-off` or `--leave-running` overrides the setting for one run.
 
 Finished steps record a timestamp under `TMP_DIR/.markers`. The next run skips a step while its marker exists, even if you removed the files by hand. `--force` ignores the markers and runs the step again.
 
@@ -123,89 +127,120 @@ Shared lab shape is `config/topology.tsv`: name, role, memory, CPUs, disk, and N
 
 ## Stages
 
-### Stage 1 — Extract and organize
+The build runs in two tracks. The **server track** (stages 1–5) ends with every server built, checked and snapshotted: the servers are complete. The **client track** (stages 6–8) starts only then, and only touches clients. Clients come and go far more often than the lab, so the client track can run on its own as often as needed. Each stage checks its own result, and a track is complete only when all of its stages are.
 
-The ZIP is only an input. Phase 1 checks prerequisites, then:
+| Track | Stage | Does |
+|-------|-------|------|
+| Servers | 1 Extract the kit | Unzip the kit and unpack the archive, without `WindowsParent` |
+| | 2 Convert server disks | Flatten and convert the server disks only |
+| | 3 Create servers | Create the server VMs and prepare their disks; write the operator notes |
+| | 4 Start and check servers | Start the servers, check each one, record `VerifiedDate` |
+| | 5 Snapshot servers | Take each server's `labkit-clean` snapshot: the servers are complete |
+| Clients | 6 Client disk | Extract and convert `WindowsParent`, only when a client is to be built |
+| | 7 Build clients | Check, then build, start and check each client; remove any that fail |
+| | 8 Snapshot clients | Take each new client's `labkit-clean` snapshot |
+
+### Stage 1 — Extract the kit
+
+The ZIP is only an input. Stage 1 checks prerequisites, then:
 
 1. Unzips the archive into `source/`.
-2. Unpacks the ZPAQ payload into `tmp/`. This is the long step.
+2. Unpacks the ZPAQ payload into `tmp/`, without `WindowsParent.vhdx` (13.6 GB that only clients use; stage 6 extracts it when a client is wanted). This is the long step.
 3. Unpacks `setup.exe` resources with `7z`.
 4. Organizes disks, original VM trees, and tools into a known layout and writes an inventory.
 
-`./scripts/verify-phase1.sh` checks that layout and writes the phase checkpoint. You can run one extract step with `./scripts/extract-lab.sh --step zip|zpaq|setup|organize`.
+`./scripts/verify-phase1.sh` checks that layout and writes the stage checkpoint. You can run one extract step with `./scripts/extract-lab.sh --step zip|zpaq|setup|organize`.
 
-### Stage 2 — Convert disks
+### Stage 2 — Convert server disks
 
-The kit's disks are Hyper-V VHDX, and several of them are differencing disks whose parent is `ServerParent.vhdx`. `qemu-img` cannot open those differencing files on Linux.
+The kit's disks are Hyper-V VHDX, and the server disks are differencing disks whose parent is `ServerParent.vhdx`. `qemu-img` cannot open those differencing files on Linux.
 
 1. `scripts/inventory-disks.sh` records each disk and its parent.
 2. `tools/VhdxFlatten` walks a differencing chain and writes a flat VHDX. A message that the first open could not find a parent is the tool switching to an explicit parent path. Small checkpoint AVHDX files are skipped on purpose.
-3. `qemu-img` converts the flat image to the backend's disk format. VirtualBox uses VDI. libvirt and Proxmox use qcow2. `--format vdi|vmdk|qcow2` overrides that. Each disk logs its start and how many seconds it took.
+3. `qemu-img` converts the flat image to the backend's disk format. VirtualBox uses VDI. libvirt and Proxmox use qcow2. `--format vdi|vmdk|qcow2` overrides that. Each disk logs its start and how many seconds it took. The flat intermediate is removed as soon as its conversion is written.
 4. The backend checks that it can open the result.
 
-`VhdxFlatten` is built only when its Release binary is missing or older than the tool's sources. Converted files land in `tmp/convert`. Parallel disks runs up to three independent conversions at once. Parents finish before children.
+Only the disks named after a server in `config/topology.tsv` are converted; `ServerParent` itself is only read while its children are flattened. `VhdxFlatten` is built only when its Release binary is missing or older than the tool's sources. Converted files land in `tmp/convert`. Parallel disks runs up to three conversions at once.
 
-### Stage 3 — Create the virtual machines
+### Stage 3 — Create servers
 
-`scripts/create-lab-vms.sh` loads the backend and creates the servers listed in the topology. Run next boots the gateway briefly, then powers it off. Run all skips that boot. Disk placement, firmware, and what the smoke boot waits for are in the hypervisor guide.
+`scripts/create-lab-vms.sh` loads the backend and creates the servers listed in the topology, then `scripts/prepare-identity.sh` writes operator notes (`tmp/identity/credentials.md`, `first-boot-notes.md`, `summary.env`; no password). Run next boots the gateway briefly, then powers it off. Run all skips that boot. Disk placement, firmware, and what the smoke boot waits for are in the hypervisor guide. A stage 3 that finds a VM's disk but no VM keeps the disk (see the hypervisor guide); remove a leftover disk, or reset, before building that VM again.
 
 **Hardware identity.** The first time a VM is built, its SMBIOS UUID and network adapter MACs are recorded in `config/lab-identity.tsv` (gitignored; a reset keeps it). Every rebuild of that VM reuses them on every backend, so Windows sees the same hardware and a DHCP reservation keeps matching. Delete a VM's row to give it new values on its next build.
 
 **Build info.** Before a new VM's first boot, the kit writes into its disk:
 
-- `HKLM\SOFTWARE\LabKit` (planted as `C:\Windows\Temp\lab-kit\build-info.txt` and written into the registry by the first-boot script, because the offline registry editor can only change keys Windows already has): `BuildDate`, `KitCommit`, `KitZip`, `Role`, `LabPrefix`, `VMName`, `Hypervisor`, `SmbiosUuid`, `Mac1`, `Mac2`, and `DomainGeneration` (new each time the domain controller is built; every other VM records the one it joined)
+- `HKLM\SOFTWARE\LabKit` (planted as `C:\Windows\Temp\lab-kit\build-info.txt` and written into the registry by the first-boot script, because the offline registry editor can only change keys Windows already has): `BuildDate`, `KitCommit`, `KitZip`, `Role`, `LabPrefix`, `VMName`, `Hypervisor`, `SmbiosUuid`, `Mac1`, `Mac2`, and `DomainGeneration` (new each time the domain controller is built; every other VM records the one it joined). Stage 4 or 7 adds `VerifiedDate`, and the snapshot stage `CleanSnapshot`
 - Remote Desktop on, with the default Network Level Authentication. First boot also enables the Remote Desktop firewall rules
-- on every server except the domain controller, `Netlogon\Parameters\DisablePasswordChange=1`, so a member left off for weeks, or restored from a snapshot, still trusts the domain
+- on every VM except the domain controller, `Netlogon\Parameters\DisablePasswordChange=1`, so a member left off for weeks, or restored from a snapshot, still trusts the domain
 
-The same build line (date, kit commit, UUID, MACs) is added to the VM's description on the hypervisor. `tmp/vm-builds.tsv` keeps each VM's build date and domain generation for the kit itself. On VirtualBox these are planted on the VM's first start, when the Guest Additions are planted; on libvirt and Proxmox, during stage 3.
+The same build line (date, kit commit, UUID, MACs) is added to the VM's description on the hypervisor. `tmp/vm-builds.tsv` keeps each VM's build date, domain generation, check and snapshot for the kit itself. On VirtualBox these are planted on the VM's first start, when the Guest Additions are planted; on libvirt and Proxmox, during stage 3.
 
-**Rebuilding.** A rebuilt VM is deleted with its own disk, then built again from the converted kit disk with the same UUID and MACs. A rebuilt server keeps its computer account in the domain. Its kit disk may carry an older machine password than the domain has, so stage 5 checks the domain trust of every running member server and repairs it with the lab account (`Test-ComputerSecureChannel -Repair`). On VirtualBox that check logs on as the lab account, so a server whose trust is already broken has to be repaired by hand. The domain controller is only rebuilt with the whole lab.
+**Rebuilding.** A rebuilt VM is deleted with its own disk, then built again from the converted kit disk with the same UUID and MACs. A rebuilt server keeps its computer account in the domain. Its kit disk may carry an older machine password than the domain has, so stage 4 checks the domain trust of every running member server and repairs it with the lab account (`Test-ComputerSecureChannel -Repair`). On VirtualBox that check logs on as the lab account, so a server whose trust is already broken has to be repaired by hand. The domain controller is only rebuilt with the whole lab.
 
 **DHCP reservations.** Every lab VM that takes its CorpNet address from DHCP (HYD-CM1 and the clients) gets a reservation on HYD-DC1 for its recorded MAC. The first time such a VM has a lease, `lab-ctl.sh start` (or `set-dns`) reserves that address and records it in the `ip` column of `config/lab-identity.tsv`. After that each start re-creates any reservation that is missing, so a rebuilt VM gets its old address back and a rebuilt domain controller gets every reservation back. Clear a VM's `ip` to let it take a new address.
 
 **DHCP exclusion.** The domain controller's DHCP scope never hands out the addresses in `LAB_DHCP_EXCLUDE` (default `10.0.0.250`, the usual host address on CorpNet for SSH tunnels). First boot adds the exclusion, and `lab-ctl.sh start` and `set-dns` add it again if it is missing. The kit does not put that address on the host.
 
-### Stage 4 — Identity templates
-
-This stage writes operator files. It does not rebuild the servers.
-
-`scripts/prepare-identity.sh` renders:
-
-- `tmp/identity/credentials.md` — where the account is recorded. The password is not written there
-- `tmp/identity/first-boot-notes.md` — start order and a guest-tools note
-- `tmp/identity/unattend/HYD-CLIENT*-oobe.xml` — client OOBE stubs for a later step
-- a VM description on each server (role, domain, account name, network, and the build line). The password is not part of the description
-
-The client unattend XML is not applied to a disk yet.
-
-### Stage 5 — Start and check
+### Stage 4 — Start and check servers
 
 `scripts/lab-ctl.sh` is the runtime control for the selected hypervisor.
 
 ```bash
 ./scripts/lab-ctl.sh start          # DC, then gateway, then CM, with the waits in boot-order.tsv
 ./scripts/lab-ctl.sh start --no-wait
+./scripts/lab-ctl.sh start --servers   # or --clients: one track only
+./scripts/lab-ctl.sh stop --vm HYD-CLIENT1,HYD-CLIENT2   # start, stop and status also take VMs by name
 ./scripts/lab-ctl.sh stop
 ./scripts/lab-ctl.sh status
 ./scripts/lab-ctl.sh health
 ./scripts/lab-ctl.sh set-dns        # push LAB_DNS_FORWARDERS and LAB_DHCP_EXCLUDE to the running DC
 ./scripts/lab-ctl.sh exec-ps --vm HYD-CM1 <script.ps1   # run PowerShell in a running guest, elevated
-./scripts/lab-ctl.sh stop --vm HYD-CLIENT1    # start, stop and status also take one VM
 ./scripts/lab-ctl.sh revert HYD-CM1           # back to its labkit-clean snapshot
 ./scripts/lab-ctl.sh snapshot HYD-CM1         # take labkit-clean now (when it has none)
 ```
 
-`start` boots in the order in `boot-order.tsv` and waits for that backend's guest service. The settle time (90s for the domain controller, then 30s, then 60s) starts when that VM starts. `--no-wait` skips the settle time. It does not skip the guest-service wait. Stop walks the boot order in reverse. `health` checks that each lab VM is registered, has its disk, and is on CorpNet.
+`start` boots in the order in `boot-order.tsv` and waits for that backend's guest service. The settle time (90s for the domain controller, then 30s, then 60s) starts when that VM starts. `--no-wait` skips the settle time. It does not skip the guest-service wait, except for a VM that is already running and answering: its first-boot restart is behind it. Stop walks the boot order in reverse. `health` checks that each lab VM is registered, has its disk, and is on CorpNet.
 
 DNS: the DC answers for the lab domain and forwards every other name to `LAB_DNS_FORWARDERS` (the **DNS forwarders** field in the menu). Blank means the DNS servers this machine uses (read from systemd-resolved, NetworkManager, or `resolv.conf`, without loopback, link-local, VPN, or CorpNet addresses), then `LAB_DNS_FALLBACK` (`1.1.1.1`). Guests reach them through the gateway's NAT. Stage 3 plants the list and the DC sets it on its first boot. `start` sets it again once every guest is up and clears the DC's cache, so names that failed while the gateway was still down resolve. `set-dns` does the same on demand after the setting changes.
 
-Phase 5 runs health, then a start (with `--no-wait` except on Proxmox), then checks that every server is running and that each member server still trusts the domain. It does not stop the lab. The final state comes from `LAB_FINAL_STATE` at the end of the run.
+Stage 4 runs health, then starts the servers (with `--no-wait` except on Proxmox), then checks that every server is running and that each member server still trusts the domain, and records `VerifiedDate` for each server built since its last check. It does not stop the lab.
 
-**Clean snapshots.** At the end of a run, every VM that was built and then checked in that run (stage 5 for servers, stage 7 for clients) gets a `labkit-clean` snapshot: the kit writes `CleanSnapshot` into the guest's `HKLM\SOFTWARE\LabKit`, shuts the VM down, snapshots it, and then starts the lab again unless the final state is off. VMs that already existed and were not rebuilt in that run are left alone. `lab-ctl.sh revert NAME` shuts a VM down and puts it back to that snapshot, then starts it again if it was running. The domain controller is never reverted on its own, because computer accounts made after its snapshot would be lost; rebuild the whole lab instead. Set `LAB_SNAPSHOTS=off` to skip the snapshots. On libvirt the snapshot is an external disk snapshot of the shut-off VM (a `NAME.labkit-clean.qcow2` overlay next to the disk); reverting one needs libvirt 9.9 or later, and the kit warns on an older one. On Proxmox the guest disks' storage has to support snapshots (LVM-thin, ZFS, Ceph, or qcow2).
+### Stage 5 — Snapshot servers
 
-### Stage 6 — Cleanup safety, and reset
+Each server checked in stage 4 that has no `labkit-clean` snapshot yet gets one: the kit writes `CleanSnapshot` into the guest's `HKLM\SOFTWARE\LabKit`, shuts the servers down, snapshots them, and starts them again. A snapshot that fails fails the stage. The stage passes when every server is built, checked and snapshotted: the servers are complete. A server rebuilt later reopens stages 3–5, and the client track waits until they pass again. Set `LAB_SNAPSHOTS=off` to build without snapshots; the servers are then complete once checked.
 
-Phase 6 does not delete the lab. It checks that `cleanup-lab.sh` refuses to run without `--yes`, refuses to run when nothing is selected, refuses `--reset` without `--yes`, and that the three lab VMs are still present.
+`lab-ctl.sh revert NAME` shuts a VM down and puts it back to its snapshot, then starts it again if it was running. The domain controller is never reverted on its own, because computer accounts made after its snapshot (clients, rebuilt servers) would be lost; rebuild the whole lab instead. Reverting the servers means rebuilding the clients; reverting or rebuilding one client is always safe, and so is reverting one member server. On libvirt the snapshot is an external disk snapshot of the shut-off VM (a `NAME.labkit-clean.qcow2` overlay next to the disk); reverting one needs libvirt 9.9 or later, and the kit warns on an older one. On Proxmox the guest disks' storage has to support snapshots (LVM-thin, ZFS, Ceph, or qcow2).
+
+### Stage 6 — Client disk
+
+When a client is to be built, `scripts/client-disk.sh` extracts `WindowsParent.vhdx` from the kit archive (unzipping the archive again from the kit ZIP if it is gone), converts it, checks it, and removes the extracted VHDX. A converted `WindowsParent` that is already there is kept. With no client to build, nothing is extracted or converted.
+
+### Stage 7 — Build clients
+
+Stage 7 builds the clients ticked in the VM grid (`LAB_CLIENTS`) that do not exist yet, plus any existing client ticked for a rebuild. With none to build it passes at once.
+
+| VM | Grid label | Computer name | Kind |
+|----|------------|---------------|------|
+| HYD-CLIENT1 | Domain Client 1 | CLIENT1 | joined to the lab domain |
+| HYD-CLIENT2 | Domain Client 2 | CLIENT2 | joined to the lab domain |
+| HYD-CLIENT3 | Workgroup Client 1 | CLIENT3 | workgroup, time from HYD-DC1 |
+| HYD-CLIENT4 | Workgroup Client 2 | CLIENT4 | workgroup, time from HYD-DC1 |
+
+`scripts/build-clients.sh` does the work:
+
+1. Checks, before anything is changed: the servers are complete; the servers are started and HYD-DC1 reports its directory, DNS and an active DHCP scope (the domain's DNS name is read from it; the gateway's NAT is checked too, as a warning); the hypervisor host has memory for the new clients (4 GB each, `config/clients.tsv`: it stops when they do not fit and warns when less than 4 GB or 10% of the host would be left); and the backend's client checks (libvirt: `swtpm`, and a throwaway definition that proves Secure Boot firmware is there; VirtualBox: version 7 or later). A failed check changes nothing.
+2. Deletes the clients being rebuilt, then removes what any earlier client of the same name left behind: its computer account and DNS records on HYD-DC1, and its device record in Configuration Manager when HYD-CM1 is running (best effort).
+3. Creates each client from the generalized `WindowsParent` disk. Only the client's own disk is written: a qcow2 child of one read-only parent copy on libvirt, a reflink copy on VirtualBox, and a child that is flattened and uploaded on Proxmox. The disk gets an answer file (`templates/unattend/client-oobe.xml.tmpl`: computer name, Sydney time zone, the lab password on the built-in Administrator, automatic logon, Remote Desktop on, BitLocker device encryption off), the first-boot script, the guest tools and the build info. Clients use UEFI with Secure Boot firmware and a TPM 2.0 (libvirt: no keys enrolled, which stock OVMF packages do not ship; VirtualBox and Proxmox: Microsoft keys); servers keep plain UEFI.
+4. Starts the new clients. Windows setup runs from the answer file; on first logon `first-boot.ps1` joins a domain client to the domain (retrying while the network comes up) or points a workgroup client's clock at HYD-DC1, then installs the guest tools, which restarts the client. The stage then checks each client's name, domain or workgroup, and Remote Desktop, and writes `VerifiedDate`.
+
+A client that is not checked by the end of the stage is removed again (VM, disk and pending build), so the next run builds it from scratch; its first-boot log is saved to `tmp/failed-clients/` first when the guest still answers.
+
+### Stage 8 — Snapshot clients
+
+Each client checked in stage 7 that has no `labkit-clean` snapshot yet gets one, shut down, and is started again if it was running. A snapshot that fails fails the stage.
+
+### Reset, and the cleanup safety check
 
 Press `c` in the menu to reset the lab. The menu asks you to confirm, then deletes every lab VM (the servers in `config/topology.tsv` and the clients in `config/clients.tsv`) after powering it off, plus `source/`, and everything under `tmp/` except `lab.log`. The kit ZIP stays. A name is removed only when it is in one of those lists and starts with `LAB_PREFIX`. `config/lab-identity.tsv` is kept, so the next build reuses the same UUIDs and MACs. Folders, registered media, and remote disks follow the hypervisor guide.
 
@@ -217,24 +252,7 @@ On an interactive terminal that command also asks you to type `YES`. `a` does no
 
 `--all-work` still means the VMs plus the scratch trees under `tmp/`, and it leaves `source/` in place. Other flags are `--vms`, `--tmp`, `--convert`, and `--identity`.
 
-### Stage 7 — Clients
-
-Stage 7 builds the clients ticked in the VM grid (`LAB_CLIENTS`) that do not exist yet, plus any existing client ticked for a rebuild. With none selected it passes at once.
-
-| VM | Grid label | Computer name | Kind |
-|----|------------|---------------|------|
-| HYD-CLIENT1 | Domain Client 1 | CLIENT1 | joined to the lab domain |
-| HYD-CLIENT2 | Domain Client 2 | CLIENT2 | joined to the lab domain |
-| HYD-CLIENT3 | Workgroup Client 1 | CLIENT3 | workgroup, time from HYD-DC1 |
-| HYD-CLIENT4 | Workgroup Client 2 | CLIENT4 | workgroup, time from HYD-DC1 |
-
-`scripts/build-clients.sh` does the work:
-
-1. Starts the lab and waits until HYD-DC1 reports its directory, DNS and an active DHCP scope, and reads the domain's DNS name from it. The gateway's NAT is checked too (a warning only).
-2. Checks that the hypervisor host has memory for the new clients (4 GB each, `config/clients.tsv`). It stops when they do not fit and warns when less than 4 GB or 10% of the host would be left.
-3. Deletes the clients being rebuilt, then removes what any earlier client of the same name left behind: its computer account and DNS records on HYD-DC1, and its device record in Configuration Manager when HYD-CM1 is running (best effort).
-4. Creates each client from the generalized `WindowsParent` disk. Only the client's own disk is written: a qcow2 child of one read-only parent copy on libvirt, a reflink copy on VirtualBox, and a child that is flattened and uploaded on Proxmox. The disk gets an answer file (`templates/unattend/client-oobe.xml.tmpl`: computer name, Sydney time zone, the lab password on the built-in Administrator, automatic logon, Remote Desktop on), the first-boot script, the guest tools, the build info, and a setting that stops BitLocker device encryption. Clients use UEFI with Secure Boot (Microsoft keys) and a TPM 2.0; servers keep plain UEFI.
-5. Starts the clients. Windows setup runs from the answer file; on first logon `first-boot.ps1` joins a domain client to the domain (retrying while the network comes up) or points a workgroup client's clock at HYD-DC1, then installs the guest tools, which restarts the client. The stage then checks each client's name, domain or workgroup, and Remote Desktop, and writes `VerifiedDate`.
+`./scripts/check-cleanup.sh` checks, without deleting anything, that `cleanup-lab.sh` refuses to run without `--yes`, refuses to run when nothing is selected, refuses `--reset` without `--yes`, and that the lab VMs are still present afterwards. Run it after changing `cleanup-lab.sh`.
 
 ## Repository layout
 
@@ -248,7 +266,11 @@ config/guest-network.tsv        # CorpNet addresses / RRAS / DHCP for first-boot
 config/hypervisors/<name>/      # per-backend guest ids
 scripts/lab.sh                  # starts the Python menu
 python/labkit/                  # Textual menu, settings, stage runner
-scripts/phase1.sh … phase6.sh   # one Bash stage each
+scripts/phase1.sh … phase8.sh   # one Bash stage each: 1-5 servers, 6-8 clients
+scripts/build-clients.sh        # stage 7 work: checks, build, first boot, check, remove failures
+scripts/client-disk.sh          # stage 6 work: extract and convert WindowsParent
+scripts/lab-snapshot.sh         # labkit-clean snapshots (stages 5 and 8), lab-ctl snapshot/revert
+scripts/check-cleanup.sh        # non-destructive check of cleanup-lab.sh's safety gates
 scripts/lib/                    # config, checklist, hypervisor loader, first-boot plant
 scripts/hypervisors/<name>/     # create, control, guest tools plant
 scripts/guest/first-boot.ps1    # planted RunOnce: LAN, RRAS, DHCP, then guest tools

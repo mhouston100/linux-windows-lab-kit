@@ -40,15 +40,25 @@ The operator guide is [README.md](../README.md), with [libvirt](libvirt.md), [Vi
 
 See `config/topology.tsv` for the shared lab shape and `config/guest-network.tsv` for first-boot addresses. Guest ids live under `config/hypervisors/<name>/`.
 
-## Phase goals
+## Stage goals
 
-1. **Prerequisites** + path prompts — `check-prereqs.sh` / `phase1.sh`  
-2. **Extract** ZIP → ZPAQ → setup → organize (`TMP_DIR`) — `extract-lab.sh`  
-3. **Convert** VHDX to the backend disk format (flatten via `tools/VhdxFlatten`) — `phase2.sh`  
-4. **Create** networks + VMs; attach disks — `phase3.sh` (the selected hypervisor module)  
-5. **Unattend / identity** (config-driven) — `phase4.sh` → `TMP_DIR/identity/`  
-6. **Run** ordered start/stop + health — `lab-ctl.sh` / `phase5.sh`  
-7. **Cleanup** with `--yes` confirmations — `cleanup-lab.sh` / `phase6.sh`  
+Two tracks. The servers are complete (built, checked, snapshotted) before any client is built.
+
+Server track:
+
+1. **Extract** ZIP → ZPAQ (without WindowsParent) → setup → organize — `phase1.sh` / `extract-lab.sh`
+2. **Convert** the server disks (flatten via `tools/VhdxFlatten`) — `phase2.sh`
+3. **Create** networks + server VMs; prepare their disks; operator notes — `phase3.sh`
+4. **Start and check** the servers (trust, `VerifiedDate`) — `phase4.sh` / `lab-ctl.sh`
+5. **Snapshot** the servers (`labkit-clean`) — `phase5.sh` / `lab-snapshot.sh`
+
+Client track:
+
+6. **Client disk**: extract and convert WindowsParent when a client is wanted — `phase6.sh` / `client-disk.sh`
+7. **Build** the clients: checks first, remove any that fail — `phase7.sh` / `build-clients.sh`
+8. **Snapshot** the clients — `phase8.sh`
+
+Reset with `--yes` confirmations — `cleanup-lab.sh`; its safety gates are checked by `check-cleanup.sh`.
 
 ## Tooling
 
