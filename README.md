@@ -153,11 +153,11 @@ The kit's disks are Hyper-V VHDX, and several of them are differencing disks who
 
 **Build info.** Before a new VM's first boot, the kit writes into its disk:
 
-- `HKLM\SOFTWARE\LabKit`: `BuildDate`, `KitCommit`, `KitZip`, `Role`, `LabPrefix`, `VMName`, `Hypervisor`, `SmbiosUuid`, `Mac1`, `Mac2`, and `DomainGeneration` (new each time the domain controller is built; every other VM records the one it joined)
+- `HKLM\SOFTWARE\LabKit` (planted as `C:\Windows\Temp\lab-kit\build-info.txt` and written into the registry by the first-boot script, because the offline registry editor can only change keys Windows already has): `BuildDate`, `KitCommit`, `KitZip`, `Role`, `LabPrefix`, `VMName`, `Hypervisor`, `SmbiosUuid`, `Mac1`, `Mac2`, and `DomainGeneration` (new each time the domain controller is built; every other VM records the one it joined)
 - Remote Desktop on, with the default Network Level Authentication. First boot also enables the Remote Desktop firewall rules
 - on every server except the domain controller, `Netlogon\Parameters\DisablePasswordChange=1`, so a member left off for weeks, or restored from a snapshot, still trusts the domain
 
-The same build line (date, kit commit, UUID, MACs) is added to the VM's description on the hypervisor. `tmp/vm-builds.tsv` keeps each VM's build date and domain generation for the kit itself. On VirtualBox the registry values are written on the VM's first start, when the Guest Additions are planted; on libvirt and Proxmox, during stage 3.
+The same build line (date, kit commit, UUID, MACs) is added to the VM's description on the hypervisor. `tmp/vm-builds.tsv` keeps each VM's build date and domain generation for the kit itself. On VirtualBox these are planted on the VM's first start, when the Guest Additions are planted; on libvirt and Proxmox, during stage 3.
 
 **Rebuilding.** A rebuilt VM is deleted with its own disk, then built again from the converted kit disk with the same UUID and MACs. A rebuilt server keeps its computer account in the domain. Its kit disk may carry an older machine password than the domain has, so stage 5 checks the domain trust of every running member server and repairs it with the lab account (`Test-ComputerSecureChannel -Repair`). On VirtualBox that check logs on as the lab account, so a server whose trust is already broken has to be repaired by hand. The domain controller is only rebuilt with the whole lab.
 
