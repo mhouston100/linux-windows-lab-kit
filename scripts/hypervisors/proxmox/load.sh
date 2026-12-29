@@ -56,13 +56,11 @@ hv_delete_vm() {
 hv_close_lab_media() {
   local name
   pve_prepare
-  while IFS=$'\t' read -r name _ || [[ -n "${name:-}" ]]; do
-    [[ -z "${name:-}" || "$name" =~ ^# ]] && continue
-    [[ "$name" == "name" ]] && continue
+  while IFS= read -r name; do
     [[ "$name" == "${LAB_PREFIX}-"* ]] || continue
     log "Removing import image ${name}.qcow2 if it is still on ${PVE_IMPORT_STORAGE}"
     pve_delete_import "${name}.qcow2" || true
-  done <"${ROOT_DIR}/config/topology.tsv"
+  done < <(lab_all_vm_names)
 }
 
 # No local machine folders. Reset must not delete a VirtualBox directory

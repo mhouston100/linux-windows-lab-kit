@@ -1,0 +1,8 @@
+# Windows 11 client VMs, built from WindowsParent after the servers are up and
+# checked. Which ones are built: LAB_CLIENTS in config/lab.env (the menu's VM
+# grid). Hypervisor guest ids live under config/hypervisors/<name>/.
+# name	kind	label	memory_mb	cpus
+HYD-CLIENT1	domain	Domain Client 1	4096	2
+HYD-CLIENT2	domain	Domain Client 2	4096	2
+HYD-CLIENT3	workgroup	Workgroup Client 1	4096	2
+HYD-CLIENT4	workgroup	Workgroup Client 2	4096	2

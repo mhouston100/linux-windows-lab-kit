@@ -10,6 +10,7 @@ from pathlib import Path
 from labkit.config import LabConfig, ensure_saved_defaults, load_config, virtio_iso_block
 from labkit.runner import run_script, stage_args
 from labkit.stages import FINISH, STAGES, marker_present, needs_finish, stage_by_number, stages_to_run
+from labkit.vms import load_vms, plan_build, reopen_stages, stages_to_reopen
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -60,12 +61,48 @@ def _run_blocking(config: LabConfig, jobs: list, forward: list[str], extra: dict
     return 0
 
 
+def _plan(config: LabConfig, rebuild: set[str], rebuild_all: bool, extra: dict[str, str]) -> int:
+    """Reopen the stages that missing or rebuilt VMs need. 0, or 1 to stop."""
+    rows, error = load_vms(config)
+    if not rows:
+        if rebuild or rebuild_all:
+            print(error or "The VM list could not be read.", file=sys.stderr)
+            return 1
+        if error and "LABKIT_SKIP_VM_QUERY" not in error:
+            print(error + " Missing VMs are not detected.", file=sys.stderr)
+        return 0
+    known = {row.name for row in rows}
+    unknown = sorted(rebuild - known)
+    if unknown:
+        print("Not lab VMs: " + ", ".join(unknown), file=sys.stderr)
+        return 1
+    if config.dc_name in rebuild and not rebuild_all:
+        print(f"{config.dc_name} is only rebuilt with the whole lab: use --rebuild-all.", file=sys.stderr)
+        return 1
+    plan = plan_build(rows, rebuild, config.dc_name, rebuild_all=rebuild_all)
+    if plan.dc_guard:
+        others = ", ".join(row.name for row in rows if row.exists and row.name != config.dc_name)
+        print(
+            f"{config.dc_name} is missing, but {others} still exist and belong to the old domain. "
+            "Use --rebuild-all to rebuild the whole lab, or restore the domain controller.",
+            file=sys.stderr,
+        )
+        return 1
+    for line in plan.summary():
+        print(line, flush=True)
+    reopen_stages(config, stages_to_reopen(plan))
+    extra.update(plan.env())
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     kit: str | None = None
     dest: str | None = None
     forward: list[str] = []
     extra: dict[str, str] = {}
+    rebuild: set[str] = set()
+    rebuild_all = False
     command = ""
     index = 0
     while index < len(args):
@@ -78,15 +115,27 @@ def main(argv: list[str] | None = None) -> int:
             dest = args[index + 1]
             index += 2
             continue
+        if item == "--rebuild" and index + 1 < len(args):
+            rebuild.update(name for name in args[index + 1].replace(" ", "").split(",") if name)
+            index += 2
+            continue
+        if item == "--rebuild-all":
+            rebuild_all = True
+            index += 1
+            continue
         if item in {"--leave-off", "--leave-running"}:
             extra["LAB_CLI_FINAL_STATE"] = "off" if item == "--leave-off" else "on"
             index += 1
             continue
         if item in {"-h", "--help"}:
             print(
-                "Usage: lab.sh [--kit ZIP] [--dest DIR] [--leave-off|--leave-running] [menu|status|phase1|...|phase7|all]\n"
+                "Usage: lab.sh [--kit ZIP] [--dest DIR] [--leave-off|--leave-running]\n"
+                "              [--rebuild NAME[,NAME]] [--rebuild-all] [menu|status|phase1|...|phase7|all]\n"
                 "The menu is the Textual screen. Stages still run the Bash scripts.\n"
-                "A run that starts the lab ends in LAB_FINAL_STATE (on by default); --leave-off stops it."
+                "A run that starts the lab ends in LAB_FINAL_STATE (on by default); --leave-off stops it.\n"
+                "all and phaseN build every missing server and every LAB_CLIENTS client.\n"
+                "--rebuild deletes those VMs and builds them again (never the domain controller alone).\n"
+                "--rebuild-all deletes every lab VM and builds the whole lab: a new domain."
             )
             return 0
         if item in {"menu", "status", "all"} or (item.startswith("phase") and item[5:].isdigit()):
@@ -115,6 +164,9 @@ def main(argv: list[str] | None = None) -> int:
         app = LabApp(config, forward)
         app.run()
         return 0
+    if command == "all" or command.startswith("phase"):
+        if _plan(config, rebuild, rebuild_all, extra):
+            return 1
     if command == "all":
         chosen, blocked = stages_to_run(config)
         if blocked:

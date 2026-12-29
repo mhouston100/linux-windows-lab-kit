@@ -16,6 +16,10 @@ from labkit.runner import run_script, stage_args
 from labkit.stages import STAGES, next_stage, note_progress, stage_percent, stage_state, stages_to_run
 from labkit.stages import Stage
 from labkit.sudo_auth import start_mount_helper
+from labkit.vms import BuildPlan, VmRow, parse_vm_lines, plan_build, reopen_stages, stages_to_reopen
+
+# Menu tests must never ask a real hypervisor about the operator's VMs.
+os.environ["LABKIT_SKIP_VM_QUERY"] = "1"
 
 
 class EnvTests(unittest.TestCase):
@@ -1886,3 +1890,210 @@ class IdentityTests(unittest.TestCase):
             self.assertIn("Set-DnsServerForwarder -IPAddress 1.1.1.1", lines[2])
             bad = self._bash(root, 'LAB_DHCP_EXCLUDE=10.0.0.x lab_dhcp_exclude')
             self.assertNotEqual(bad.returncode, 0)
+
+
+def _row(name: str, state: str, kind: str = "server", wanted: bool = True, disk: bool = True) -> VmRow:
+    return VmRow(name, kind, name, state, "2026-12-29T10:00:00+11:00", disk, wanted)
+
+
+class BuildPlanTests(unittest.TestCase):
+    def test_missing_servers_are_built_and_reopen_stage_three_on(self) -> None:
+        rows = [_row("HYD-DC1", "running"), _row("HYD-GW1", "missing"), _row("HYD-CM1", "running"),
+                _row("HYD-CLIENT1", "missing", "client", wanted=False)]
+        plan = plan_build(rows, set(), "HYD-DC1")
+        self.assertEqual(plan.build, ["HYD-GW1"])
+        self.assertEqual(plan.rebuild, [])
+        self.assertEqual(plan.env(), {})
+        self.assertEqual([stage.number for stage in stages_to_reopen(plan)], [3, 4, 5, 6])
+
+    def test_ticked_vms_are_rebuilt_but_never_the_dc_alone(self) -> None:
+        rows = [_row("HYD-DC1", "running"), _row("HYD-GW1", "poweroff"), _row("HYD-CM1", "running")]
+        plan = plan_build(rows, {"HYD-DC1", "HYD-CM1"}, "HYD-DC1")
+        self.assertEqual(plan.rebuild, ["HYD-CM1"])
+        self.assertEqual(plan.env(), {"LAB_REBUILD": "HYD-CM1"})
+        self.assertIn("Deleted and built again: HYD-CM1", plan.summary())
+
+    def test_missing_dc_next_to_other_vms_needs_rebuild_all(self) -> None:
+        rows = [_row("HYD-DC1", "missing"), _row("HYD-GW1", "running"), _row("HYD-CM1", "missing"),
+                _row("HYD-CLIENT1", "running", "client")]
+        guarded = plan_build(rows, set(), "HYD-DC1")
+        self.assertTrue(guarded.dc_guard)
+        self.assertTrue(guarded.empty)
+        full = plan_build(rows, set(), "HYD-DC1", rebuild_all=True)
+        self.assertFalse(full.dc_guard)
+        self.assertEqual(full.rebuild, ["HYD-GW1", "HYD-CLIENT1"])
+        self.assertEqual(full.build, ["HYD-DC1", "HYD-GW1", "HYD-CM1", "HYD-CLIENT1"])
+        self.assertEqual(full.env()["LAB_REBUILD_ALL"], "1")
+
+    def test_fresh_lab_is_not_guarded_and_wanted_clients_are_built(self) -> None:
+        rows = [_row("HYD-DC1", "missing"), _row("HYD-GW1", "missing"),
+                _row("HYD-CLIENT1", "missing", "client", wanted=True),
+                _row("HYD-CLIENT3", "missing", "client", wanted=False)]
+        plan = plan_build(rows, set(), "HYD-DC1")
+        self.assertFalse(plan.dc_guard)
+        self.assertEqual(plan.build, ["HYD-DC1", "HYD-GW1", "HYD-CLIENT1"])
+        self.assertTrue(plan.servers and plan.clients)
+
+    def test_a_missing_converted_disk_reopens_conversion(self) -> None:
+        rows = [_row("HYD-DC1", "running"), _row("HYD-CM1", "missing", disk=False)]
+        plan = plan_build(rows, set(), "HYD-DC1")
+        self.assertTrue(plan.needs_convert)
+        self.assertEqual(stages_to_reopen(plan)[0].number, 2)
+
+    def test_parse_skips_log_lines_and_reopen_removes_markers(self) -> None:
+        text = "==> Loading\nHYD-DC1\tserver\tHYD-DC1\trunning\t-\tyes\tyes\nbad line\n"
+        rows = parse_vm_lines(text)
+        self.assertEqual([row.name for row in rows], ["HYD-DC1"])
+        self.assertTrue(rows[0].disk_ready)
+        self.assertEqual(rows[0].status_text(), "running")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "config").mkdir()
+            loaded = load_config(root, dest=str(root / "dest"))
+            loaded.markers_dir.mkdir(parents=True)
+            for marker in ("phase2.ok", "phase3.ok", "create-vms.done", "phase5.ok"):
+                (loaded.markers_dir / marker).write_text("ok\n", encoding="utf-8")
+            plan = plan_build([_row("HYD-DC1", "running"), _row("HYD-GW1", "missing")], set(), "HYD-DC1")
+            removed = reopen_stages(loaded, stages_to_reopen(plan))
+            self.assertEqual(sorted(path.name for path in removed), ["create-vms.done", "phase3.ok", "phase5.ok"])
+            self.assertTrue((loaded.markers_dir / "phase2.ok").is_file())
+
+
+class RebuildShellTests(unittest.TestCase):
+    """lab_rebuild_apply and lab-vms.sh against a fake hypervisor."""
+
+    def _bash(self, body: str, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        repo = Path(__file__).resolve().parents[2]
+        script = (
+            f'set -euo pipefail; source "{repo}/scripts/lib/config.sh"; LAB_PREFIX=HYD; LAB_DC=HYD-DC1; '
+            'EXISTS=" ${EXISTS:-} "; hv_vm_exists() { [[ "$EXISTS" == *" $1 "* ]]; }; '
+            'hv_delete_vm() { echo "delete $1"; }; hv_delete_vm_disk() { echo "disk $1"; }; ' + body
+        )
+        env = os.environ.copy()
+        for key in ("LAB_REBUILD", "LAB_REBUILD_ALL", "LAB_CLIENTS"):
+            env.pop(key, None)
+        env.update(env_extra or {})
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
+
+    def test_rebuild_deletes_only_the_named_servers_in_stage_three(self) -> None:
+        run = self._bash("lab_rebuild_apply servers", {
+            "EXISTS": "HYD-DC1 HYD-GW1 HYD-CM1 HYD-CLIENT1", "LAB_REBUILD": "HYD-CM1,HYD-CLIENT1"})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn("delete HYD-CM1\ndisk HYD-CM1", run.stdout)
+        self.assertNotIn("HYD-CLIENT1", run.stdout.replace("Rebuilding: HYD-CM1", ""))
+        clients = self._bash("lab_rebuild_apply clients", {
+            "EXISTS": "HYD-DC1 HYD-GW1 HYD-CM1 HYD-CLIENT1", "LAB_REBUILD": "HYD-CM1,HYD-CLIENT1"})
+        self.assertIn("delete HYD-CLIENT1", clients.stdout)
+        self.assertNotIn("delete HYD-CM1", clients.stdout)
+
+    def test_dc_alone_is_refused_and_a_missing_dc_is_guarded(self) -> None:
+        alone = self._bash("lab_rebuild_apply servers", {"EXISTS": "HYD-DC1 HYD-GW1", "LAB_REBUILD": "HYD-DC1"})
+        self.assertNotEqual(alone.returncode, 0)
+        self.assertIn("only rebuilt together with the whole lab", alone.stderr)
+        guarded = self._bash("lab_rebuild_apply servers", {"EXISTS": "HYD-GW1"})
+        self.assertNotEqual(guarded.returncode, 0)
+        self.assertIn("HYD-DC1 is missing but HYD-GW1 still exist", guarded.stderr)
+        fresh = self._bash("lab_rebuild_apply servers", {"EXISTS": ""})
+        self.assertEqual(fresh.returncode, 0, fresh.stderr)
+        everything = self._bash("lab_rebuild_apply servers", {"EXISTS": "HYD-GW1 HYD-CLIENT3", "LAB_REBUILD_ALL": "1"})
+        self.assertEqual(everything.returncode, 0, everything.stderr)
+        self.assertIn("delete HYD-GW1", everything.stdout)
+        self.assertIn("delete HYD-CLIENT3", everything.stdout)
+
+    def test_bad_names_stop_the_run(self) -> None:
+        run = self._bash("lab_rebuild_apply servers", {"EXISTS": "HYD-DC1", "LAB_REBUILD": "OTHER-VM"})
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("not a lab VM", run.stderr)
+        clients = self._bash("lab_rebuild_apply servers", {"EXISTS": "HYD-DC1", "LAB_CLIENTS": "HYD-CLIENT9"})
+        self.assertNotEqual(clients.returncode, 0)
+        self.assertIn("not in config/clients.tsv", clients.stderr)
+
+    def test_lab_vms_lists_every_vm_with_a_fake_virsh(self) -> None:
+        repo = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            fake = bin_dir / "virsh"
+            fake.write_text(
+                "#!/usr/bin/env bash\n"
+                'name="${@: -1}"\n'
+                'case "$name" in HYD-DC1) [[ "$3" == domstate ]] && echo running; exit 0;; '
+                'HYD-CLIENT2) [[ "$3" == domstate ]] && echo "shut off"; exit 0;; esac\n'
+                "exit 1\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            work = root / "work"
+            (work / "tmp" / "convert").mkdir(parents=True)
+            (work / "tmp" / "convert" / "HYD-DC1.qcow2").write_bytes(b"x")
+            env_file = root / "lab.env"
+            env_file.write_text(
+                f"HYPERVISOR=libvirt\nLAB_WORK_DIR={work}\nLIBVIRT_URI=test:///fake\nLAB_CLIENTS=HYD-CLIENT1\n",
+                encoding="utf-8",
+            )
+            env = os.environ.copy()
+            env["PATH"] = f"{bin_dir}:{env['PATH']}"
+            env["LAB_ENV_FILE"] = str(env_file)
+            env["LAB_NONINTERACTIVE"] = "1"
+            env["LAB_IDENTITY_FILE"] = str(root / "lab-identity.tsv")
+            for key in list(env):
+                if key.startswith("LAB_CLI_"):
+                    env.pop(key)
+            done = subprocess.run(["bash", str(repo / "scripts" / "lab-vms.sh")],
+                                  capture_output=True, text=True, env=env, check=False, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            rows = {row.name: row for row in parse_vm_lines(done.stdout)}
+            self.assertEqual(list(rows)[:3], ["HYD-DC1", "HYD-GW1", "HYD-CM1"])
+            self.assertEqual(rows["HYD-DC1"].state, "running")
+            self.assertTrue(rows["HYD-DC1"].disk_ready)
+            self.assertEqual(rows["HYD-GW1"].state, "missing")
+            self.assertFalse(rows["HYD-GW1"].disk_ready)
+            self.assertEqual(rows["HYD-CLIENT2"].state, "poweroff")
+            self.assertTrue(rows["HYD-CLIENT1"].wanted)
+            self.assertFalse(rows["HYD-CLIENT2"].wanted)
+            self.assertEqual(rows["HYD-CLIENT3"].label, "Workgroup Client 1")
+
+
+class VmGridTests(unittest.IsolatedAsyncioTestCase):
+    async def test_grid_locks_missing_servers_and_the_dc_and_saves_clients(self) -> None:
+        from textual.widgets import Checkbox
+
+        from labkit.app import LabApp
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config_dir = root / "config"
+            config_dir.mkdir()
+            repo = Path(__file__).resolve().parents[2]
+            for name in ("topology.tsv", "clients.tsv"):
+                (config_dir / name).write_text((repo / "config" / name).read_text(encoding="utf-8"), encoding="utf-8")
+            env = config_dir / "lab.env"
+            env.write_text("LAB_DOMAIN=Corp\n", encoding="utf-8")
+            (config_dir / "lab.env.example").write_text("LAB_DOMAIN=Corp\n", encoding="utf-8")
+            app = LabApp(load_config(root, dest=str(root / "dest")), [])
+            async with app.run_test(size=(120, 60)) as pilot:
+                rows = [_row("HYD-DC1", "running"), _row("HYD-GW1", "missing"), _row("HYD-CM1", "running"),
+                        _row("HYD-CLIENT1", "missing", "client", wanted=False),
+                        _row("HYD-CLIENT2", "running", "client", wanted=False)]
+                app._apply_vms(rows, "")
+                await pilot.pause(0.1)
+                dc = app.query_one("#vm-HYD-DC1", Checkbox)
+                gw = app.query_one("#vm-HYD-GW1", Checkbox)
+                cm = app.query_one("#vm-HYD-CM1", Checkbox)
+                c1 = app.query_one("#vm-HYD-CLIENT1", Checkbox)
+                self.assertTrue(dc.disabled)
+                self.assertFalse(dc.value)
+                self.assertTrue(gw.disabled and gw.value)
+                self.assertFalse(cm.disabled or cm.value)
+                self.assertFalse(c1.value)
+                self.assertIn("not built", str(c1.label))
+                c1.value = True
+                cm.value = True
+                await pilot.pause(0.2)
+                self.assertIn("LAB_CLIENTS=HYD-CLIENT1", env.read_text(encoding="utf-8"))
+                self.assertEqual(app._rebuild_ticks, {"HYD-CM1"})
+                self.assertNotIn("HYD-CM1", env.read_text(encoding="utf-8"))
+                plan = plan_build(app._vm_rows, set(app._rebuild_ticks), app.cfg.dc_name, clients=set(app.cfg.clients))
+                self.assertEqual(plan.rebuild, ["HYD-CM1"])
+                self.assertEqual(plan.build, ["HYD-GW1", "HYD-CM1", "HYD-CLIENT1"])

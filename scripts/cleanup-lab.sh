@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Remove lab work. A full reset is --reset. Finer flags delete only one part.
-# The kit ZIP is never deleted. VM names come from config/topology.tsv and must
-# start with LAB_PREFIX, so a later run does not need a record of the last one.
+# The kit ZIP is never deleted. VM names come from config/topology.tsv and
+# config/clients.tsv and must start with LAB_PREFIX, so a later run does not
+# need a record of the last one. config/lab-identity.tsv is kept.
 
 set -euo pipefail
 # shellcheck source=lib/config.sh
@@ -23,12 +24,12 @@ Usage: cleanup-lab.sh [options]
 
 Destructive options require --yes (and interactive confirm unless LAB_NONINTERACTIVE=1).
 
-  --vms           Unregister/delete VMs named in the topology
+  --vms           Unregister/delete the lab VMs (topology servers and clients)
   --convert       Delete TMP_DIR/convert
   --tmp           Delete TMP_DIR/{zpaq,setup,organized,convert,identity,.markers}
   --identity      Delete TMP_DIR/identity only
   --all-work      Shortcut: --vms --tmp (keeps SOURCE_DIR and the kit ZIP)
-  --reset         Delete topology VMs, their folders, SOURCE_DIR, and TMP_DIR except lab.log
+  --reset         Delete the lab VMs, their folders, SOURCE_DIR, and TMP_DIR except lab.log
   --yes           Required to actually delete
   --no-prompt     Skip path prompts
   --kit PATH      Lab ZIP. Kept. A reset refuses to delete a directory that contains it
@@ -85,13 +86,12 @@ lab_collect_vms() {
   LAB_VM_NAMES=()
   [[ -n "${LAB_PREFIX:-}" ]] || die "LAB_PREFIX is empty; refusing to choose VMs"
   [[ -f "${ROOT_DIR}/config/topology.tsv" ]] || die "Topology file is missing"
-  while IFS=$'\t' read -r name _ || [[ -n "${name:-}" ]]; do
-    [[ -z "${name:-}" || "$name" =~ ^# ]] && continue
-    [[ "$name" == "name" ]] && continue
-    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "Unsafe VM name in topology: ${name}"
+  # Servers from the topology, then clients from config/clients.tsv.
+  while IFS= read -r name; do
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "Unsafe VM name in the lab lists: ${name}"
     [[ "$name" == "${LAB_PREFIX}-"* ]] || die "Refusing ${name}; lab VMs must start with ${LAB_PREFIX}-"
     LAB_VM_NAMES+=("$name")
-  done <"${ROOT_DIR}/config/topology.tsv"
+  done < <(lab_all_vm_names)
   [[ ${#LAB_VM_NAMES[@]} -gt 0 ]] || die "Topology has no lab VMs"
 }
 

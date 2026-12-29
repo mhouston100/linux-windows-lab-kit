@@ -62,6 +62,12 @@ class LabConfig:
     dns_forwarders: str = ""
     # LAB_FINAL_STATE: leave the lab running (on) or stopped (off) when a run ends.
     final_state_on: bool = True
+    # LAB_CLIENTS: the client VMs to build, from config/clients.tsv.
+    clients: tuple[str, ...] = ()
+
+    @property
+    def dc_name(self) -> str:
+        return f"{self.lab_prefix}-DC1"
 
     @property
     def markers_dir(self) -> Path:
@@ -182,6 +188,7 @@ def load_config(root: Path, kit: str | None = None, dest: str | None = None) -> 
         libvirt_virtio_iso=values.get("LIBVIRT_VIRTIO_ISO") or values.get("PVE_VIRTIO_ISO") or "",
         dns_forwarders=values.get("LAB_DNS_FORWARDERS") or "",
         final_state_on=_flag(values.get("LAB_FINAL_STATE"), default=True),
+        clients=tuple(name for name in (values.get("LAB_CLIENTS") or "").replace(" ", "").split(",") if name),
     )
 
 

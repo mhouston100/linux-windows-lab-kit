@@ -113,6 +113,7 @@ create_one_vm() {
   if hv_vm_exists "$name"; then
     if [[ "$FORCE" -eq 1 ]]; then
       hv_delete_vm "$name"
+      hv_delete_vm_disk "$name"
     else
       log "VM ${name} already exists — skipping create (use --force to recreate)"
       return 0
@@ -168,6 +169,10 @@ ensure_corpnet
 ensure_default_net
 log "URI=${LIBVIRT_URI} CorpNet=${CORPNET_NAME}"
 log "CONVERT_DIR=$CONVERT_DIR VM_ROOT=$VM_ROOT"
+
+# Delete the VMs this run rebuilds (LAB_REBUILD, LAB_REBUILD_ALL). They are
+# then missing, so the loops below build them like any other missing VM.
+lab_rebuild_apply servers
 
 plant_names=()
 plant_paths=()

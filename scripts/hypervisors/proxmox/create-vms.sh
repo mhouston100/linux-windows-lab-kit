@@ -197,6 +197,10 @@ needs_disk() {
   [[ -z "$(pve_config_value "$vmid" sata0)" ]]
 }
 
+# Delete the VMs this run rebuilds (LAB_REBUILD, LAB_REBUILD_ALL). They are
+# then missing, so the loops below build them like any other missing VM.
+lab_rebuild_apply servers
+
 upload_paths=()
 build_items=()
 plant_names=()

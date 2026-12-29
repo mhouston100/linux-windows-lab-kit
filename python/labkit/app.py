@@ -53,6 +53,7 @@ from labkit.stages import (
 )
 from labkit.ssh_auth import SshSession, login_error, start_ssh_session
 from labkit.sudo_auth import MountHelper, start_mount_helper
+from labkit.vms import BuildPlan, VmRow, load_vms, plan_build, reopen_stages, stages_to_reopen, unknown_rows
 
 _GENERAL = ("kit", "work", "dns")
 
@@ -84,6 +85,59 @@ class ConfirmReset(ModalScreen[bool]):
             Static("Reset deletes the lab VMs, their folders, and source/. tmp is cleared except lab.log. The kit ZIP is kept."),
             Horizontal(
                 Button("Reset", id="yes", variant="error"),
+                Button("Cancel", id="no", variant="primary"),
+            ),
+            id="confirm",
+        )
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "yes")
+
+
+class ConfirmRebuild(ModalScreen[bool]):
+    """Lists what a run deletes and builds again, before anything is deleted."""
+
+    def __init__(self, plan: BuildPlan) -> None:
+        super().__init__()
+        self.plan = plan
+
+    def compose(self) -> ComposeResult:
+        lines = self.plan.summary()
+        if self.plan.rebuild_all:
+            lines.append("This is a new domain: every lab VM is deleted and built again.")
+        else:
+            lines.append("Each rebuilt VM is deleted with its disk, then built from the kit disk.")
+        yield Vertical(
+            Static("\n".join(lines)),
+            Horizontal(
+                Button("Rebuild", id="yes", variant="error"),
+                Button("Cancel", id="no", variant="primary"),
+            ),
+            id="confirm",
+        )
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "yes")
+
+
+class DcMissing(ModalScreen[bool]):
+    """The domain controller is gone but other lab VMs are not."""
+
+    def __init__(self, dc: str, others: list[str]) -> None:
+        super().__init__()
+        self.dc = dc
+        self.others = others
+
+    def compose(self) -> ComposeResult:
+        yield Vertical(
+            Static(
+                f"{self.dc} is missing, but {', '.join(self.others)} still exist. They belong to the old "
+                f"domain, so a new {self.dc} alone would not trust them.\n\n"
+                "Rebuild all deletes every lab VM and builds the whole lab again. "
+                f"Cancel changes nothing (restore {self.dc} from a backup or snapshot instead)."
+            ),
+            Horizontal(
+                Button("Rebuild all", id="yes", variant="error"),
                 Button("Cancel", id="no", variant="primary"),
             ),
             id="confirm",
@@ -332,6 +386,11 @@ class LabApp(App[int]):
     #test-connection { margin-left: 1; }
     #parallel, #final-state { height: 1; width: auto; margin: 0; }
     #hv-keep-imports { height: 1; width: auto; margin: 0; }
+    #vm-grid { height: auto; margin-top: 1; }
+    .vm-column { width: 2fr; height: auto; }
+    #vm-clients { width: 3fr; }
+    .vm-column Label { color: $text-muted; }
+    .vm-box { height: 1; width: auto; margin: 0; }
     #stages { height: auto; }
     .stage { height: 1; }
     .stage Label { width: 26; }
@@ -362,6 +421,13 @@ class LabApp(App[int]):
         self._busy_stage: int | None = None
         self._live_pct: int | None = None
         self._cancel = threading.Event()
+        # Per-VM state from lab-vms.sh. Unknown until the first answer.
+        self._vm_rows: list[VmRow] = unknown_rows(config.root, config.clients)
+        self._vm_known = False
+        # Existing VMs ticked to rebuild in the next run. Never saved.
+        self._rebuild_ticks: set[str] = set()
+        # Extra environment for every job of the current run (LAB_REBUILD...).
+        self._run_env: dict[str, str] = {}
 
     def compose(self) -> ComposeResult:
         yield Header()
@@ -395,6 +461,19 @@ class LabApp(App[int]):
                     id="final-state",
                     compact=True,
                 )
+                with Horizontal(id="vm-grid"):
+                    for kind, title in (("server", "Servers"), ("client", "Clients")):
+                        with Vertical(classes="vm-column", id=f"vm-{kind}s"):
+                            yield Label(title)
+                            for row in self._vm_rows:
+                                if row.kind == kind:
+                                    yield Checkbox(
+                                        self._vm_label(row),
+                                        value=False,
+                                        id=f"vm-{row.name}",
+                                        classes="vm-box",
+                                        compact=True,
+                                    )
             with Vertical(id="stages", classes="panel"):
                 for stage in STAGES:
                     with Horizontal(classes="stage"):
@@ -488,6 +567,8 @@ class LabApp(App[int]):
         self.query_one("#run-box", Vertical).border_title = "Run - Start the lab or reset it"
         self.query_one("#log", RichLog).border_title = "Log - Output from this run"
         self.refresh_stages()
+        self._sync_vm_grid()
+        self._refresh_vms()
         self._write("Check the settings, then Run all or Run next. a and n do the same.")
 
     def refresh_stages(self) -> None:
@@ -514,6 +595,144 @@ class LabApp(App[int]):
             field.disabled = True if "locked" in field.classes else self._busy
         for box in self.query("#hv-keep-imports"):
             box.disabled = self._busy
+        self._sync_vm_grid()
+
+    @staticmethod
+    def _vm_label(row: VmRow) -> str:
+        short = row.name.split("-", 1)[-1]
+        name = row.label if row.label == row.name else f"{row.label} ({short})"
+        state = "checking" if row.state == "unknown" else row.status_text()
+        return f"{name} · {state}"
+
+    def _vm_box_rule(self, row: VmRow) -> tuple[bool, bool]:
+        """(ticked, locked) for a VM's checkbox.
+
+        A missing server is always built: ticked and locked. An existing VM is
+        ticked to rebuild it in this run. The domain controller is never
+        rebuilt on its own. A missing client is ticked when LAB_CLIENTS names it.
+        """
+        if not self._vm_known or row.state == "unknown":
+            return (row.is_client and row.name in self.cfg.clients, True)
+        if not row.exists:
+            if row.is_client:
+                return (row.name in self.cfg.clients, False)
+            return (True, True)
+        if row.name == self.cfg.dc_name:
+            return (False, True)
+        return (row.name in self._rebuild_ticks, False)
+
+    def _sync_vm_grid(self) -> None:
+        for row in self._vm_rows:
+            boxes = self.query(f"#vm-{row.name}")
+            if not boxes:
+                continue
+            box = boxes.first(Checkbox)
+            ticked, locked = self._vm_box_rule(row)
+            with box.prevent(Checkbox.Changed):
+                box.value = ticked
+                box.label = self._vm_label(row)
+            box.disabled = locked or self._busy
+
+    def _refresh_vms(self) -> None:
+        def work() -> None:
+            rows, error = load_vms(self.cfg)
+            self.call_from_thread(self._apply_vms, rows, error)
+
+        self.run_worker(work, thread=True, group="vms")
+
+    def _apply_vms(self, rows: list[VmRow], error: str) -> None:
+        if rows:
+            self._vm_rows = rows
+            self._vm_known = True
+        else:
+            self._vm_rows = unknown_rows(self.cfg.root, self.cfg.clients)
+            self._vm_known = False
+            if error and "LABKIT_SKIP_VM_QUERY" not in error:
+                self._write(error + " Missing VMs are not detected; finished stages are skipped as before.")
+        names = {row.name for row in self._vm_rows if row.exists}
+        self._rebuild_ticks &= names
+        self._sync_vm_grid()
+
+    def _vm_row(self, name: str) -> VmRow | None:
+        for row in self._vm_rows:
+            if row.name == name:
+                return row
+        return None
+
+    def _vm_toggled(self, name: str, ticked: bool) -> None:
+        row = self._vm_row(name)
+        if row is None or not self._vm_known:
+            return
+        if row.exists:
+            if ticked:
+                self._rebuild_ticks.add(name)
+            else:
+                self._rebuild_ticks.discard(name)
+            return
+        if not row.is_client:
+            return
+        clients = [client for client in self.cfg.clients if client != name]
+        if ticked:
+            clients.append(name)
+        order = [vm.name for vm in self._vm_rows if vm.is_client]
+        clients.sort(key=lambda client: order.index(client) if client in order else len(order))
+        self.cfg.clients = tuple(clients)
+        try:
+            write_keys(
+                self.cfg.env_file,
+                self.cfg.root / "config" / "lab.env.example",
+                {"LAB_CLIENTS": ",".join(clients)},
+            )
+        except OSError:
+            self.notify("Could not save the client list.", severity="error")
+
+    def _plan_run(self, go) -> None:
+        """Work out what the run builds, ask where needed, then call go(plan)."""
+        if not self._vm_known:
+            go(BuildPlan())
+            return
+        plan = plan_build(self._vm_rows, set(self._rebuild_ticks), self.cfg.dc_name, clients=set(self.cfg.clients))
+
+        def confirmed(plan: BuildPlan):
+            def after(ok: bool | None) -> None:
+                if ok:
+                    go(plan)
+                else:
+                    self._write("Rebuild cancelled. Nothing was changed.")
+            return after
+
+        if plan.dc_guard:
+            others = [row.name for row in self._vm_rows if row.exists and row.name != self.cfg.dc_name]
+
+            def guard(ok: bool | None) -> None:
+                if not ok:
+                    self._write(f"{self.cfg.dc_name} is missing. Cancelled; nothing was changed.")
+                    return
+                full = plan_build(
+                    self._vm_rows, set(), self.cfg.dc_name, rebuild_all=True, clients=set(self.cfg.clients)
+                )
+                self.push_screen(ConfirmRebuild(full), confirmed(full))
+
+            self.push_screen(DcMissing(self.cfg.dc_name, others), guard)
+            return
+        if plan.rebuild:
+            self.push_screen(ConfirmRebuild(plan), confirmed(plan))
+            return
+        go(plan)
+
+    def _apply_plan(self, plan: BuildPlan) -> None:
+        """Reopen the stages the plan needs and remember its environment."""
+        self._run_env = plan.env()
+        if plan.empty:
+            return
+        for line in plan.summary():
+            self._write(line)
+        reopened = stages_to_reopen(plan)
+        reopen_stages(self.cfg, reopened)
+        if reopened:
+            self._write("Stages run again for this: " + ", ".join(str(stage.number) for stage in reopened))
+        self._rebuild_ticks.clear()
+        self.refresh_stages()
 
     def _write(self, line: str) -> None:
         self.query_one("#log", RichLog).write(line)
@@ -830,6 +1049,10 @@ class LabApp(App[int]):
         self._save_field(event.input.id)
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        box_id = event.checkbox.id or ""
+        if not self._busy and box_id.startswith("vm-"):
+            self._vm_toggled(box_id.removeprefix("vm-"), bool(event.value))
+            return
         if self._busy or event.checkbox.id not in {"parallel", "hv-keep-imports", "final-state"}:
             return
         enabled = bool(event.value)
@@ -954,7 +1177,7 @@ class LabApp(App[int]):
                     break
                 self.call_from_thread(self._mark_running, stage.number)
                 script = self.cfg.root / "scripts" / f"{stage.script}.sh"
-                extra: dict[str, str] = {}
+                extra: dict[str, str] = dict(self._run_env)
                 if helper is not None:
                     extra.update(helper.env)
                 if ssh is not None:
@@ -1003,11 +1226,17 @@ class LabApp(App[int]):
         self._busy = False
         self._busy_stage = None
         self._live_pct = None
+        self._run_env = {}
         self.refresh_stages()
+        self._refresh_vms()
 
     def action_run_next(self) -> None:
         if self._busy or not self._commit_form():
             return
+        self._plan_run(self._run_next_planned)
+
+    def _run_next_planned(self, plan: BuildPlan) -> None:
+        self._apply_plan(plan)
         stage = next_stage(self.cfg)
         if stage is None:
             self._write("Every stage has already finished.")
@@ -1031,6 +1260,10 @@ class LabApp(App[int]):
     def action_run_all(self) -> None:
         if self._busy or not self._commit_form():
             return
+        self._plan_run(self._run_all_planned)
+
+    def _run_all_planned(self, plan: BuildPlan) -> None:
+        self._apply_plan(plan)
         chosen, blocked = stages_to_run(self.cfg)
         if blocked:
             self._write(blocked)

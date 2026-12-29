@@ -12,6 +12,8 @@ shift || true
 DO_PROMPT=0
 WAIT=1
 BOOT_ORDER_FILE="${ROOT_DIR}/config/boot-order.tsv"
+EXEC_VM=""
+EXEC_TIMEOUT=600
 
 usage() {
   cat <<'EOF'
@@ -25,6 +27,9 @@ Commands:
   list                List topology VMs and boot order
   set-dns             Set the DC's DNS forwarders (LAB_DNS_FORWARDERS), its DHCP exclusions
                       (LAB_DHCP_EXCLUDE), and clear its DNS cache
+  exec-ps --vm NAME [--timeout SECONDS]
+                      Run the PowerShell on stdin in NAME, elevated. Prints its
+                      output and exits with its exit code (default timeout 600s)
 
 Options:
   --no-wait           Do not apply the settle time between starts
@@ -36,6 +41,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --no-wait) WAIT=0 ;;
     --boot-order) BOOT_ORDER_FILE="${2:?}"; shift ;;
+    --vm) EXEC_VM="${2:?}"; shift ;;
+    --timeout) EXEC_TIMEOUT="${2:?}"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "Unknown option: $1" ;;
   esac
@@ -234,6 +241,32 @@ cmd_set_dns() {
   [[ -n "$out" ]] && log "${LAB_DC}: ${out//$'\n'/ }"
   return "$rc"
 }
+cmd_exec_ps() {
+  local script inner encoded outer pwfile out rc tag
+  [[ -n "$EXEC_VM" ]] || die "exec-ps needs --vm NAME"
+  [[ "$(vm_state "$EXEC_VM")" == running ]] || die "${EXEC_VM} is not running"
+  script="$(cat)"
+  tag="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
+  # Guest control logs on as the lab account with a filtered token. The
+  # script runs in a second PowerShell started with RunAs (UAC prompts are off
+  # on lab guests), writes its output to a file, and the outer one returns it.
+  inner="\$o = 'C:\\Windows\\Temp\\lab-exec-${tag}.txt'; & { ${script} } *> \$o; exit [int]\$LASTEXITCODE"
+  encoded="$(printf '%s' "$inner" | iconv -f UTF-8 -t UTF-16LE | base64 -w0)"
+  outer="\$o = 'C:\\Windows\\Temp\\lab-exec-${tag}.txt'; \$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','${encoded}'; Get-Content \$o -ErrorAction SilentlyContinue; Remove-Item \$o -ErrorAction SilentlyContinue; exit \$p.ExitCode"
+  pwfile="$(mktemp "${TMPDIR:-/tmp}/lab-vbox-pw.XXXXXX")"
+  chmod 600 "$pwfile"
+  printf '%s' "$LAB_ADMIN_PASSWORD" >"$pwfile"
+  set +e
+  out="$(VBoxManage guestcontrol "$EXEC_VM" run --exe 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' \
+    --username "$LAB_ADMIN_USER" --domain "$LAB_DOMAIN" --passwordfile "$pwfile" \
+    --wait-stdout --wait-stderr --timeout "$((EXEC_TIMEOUT * 1000))" \
+    -- -NoProfile -Command "$outer" 2>&1)"
+  rc=$?
+  set -e
+  rm -f "$pwfile"
+  [[ -n "$out" ]] && printf '%s\n' "$out"
+  return "$rc"
+}
 
 case "$CMD" in
   start)  cmd_start ;;
@@ -242,5 +275,6 @@ case "$CMD" in
   health) cmd_health ;;
   list)   cmd_list ;;
   set-dns) cmd_set_dns || die "DNS forwarders were not set on ${LAB_DC}" ;;
+  exec-ps) cmd_exec_ps ;;
   *) usage; die "Unknown command: $CMD" ;;
 esac

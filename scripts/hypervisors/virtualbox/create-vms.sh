@@ -38,8 +38,8 @@ done
 
 load_config "$DO_PROMPT"
 require_cmd VBoxManage
-# shellcheck source=guest-additions.sh
-source "${HV_DIR}/guest-additions.sh"
+# shellcheck source=load.sh
+source "${HV_DIR}/load.sh"
 save_resolved_paths_hint
 
 : "${TOPOLOGY_FILE:=${ROOT_DIR}/config/topology.tsv}"
@@ -234,6 +234,10 @@ smoke_one() {
 
 log "CorpNet internal network name: $CORPNET_INTNET"
 log "VM_ROOT=$VM_ROOT CONVERT_DIR=$CONVERT_DIR"
+
+# Delete the VMs this run rebuilds (LAB_REBUILD, LAB_REBUILD_ALL). They are
+# then missing, so the loop below builds them like any other missing VM.
+lab_rebuild_apply servers
 
 created=()
 while IFS=$'\t' read -r name role memory_mb cpus disk nic1 nic2 notes || [[ -n "${name:-}" ]]; do

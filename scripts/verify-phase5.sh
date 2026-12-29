@@ -6,6 +6,8 @@
 set -euo pipefail
 # shellcheck source=lib/config.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/config.sh"
+# shellcheck source=lib/guest.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/guest.sh"
 
 load_config 0
 hv_load
@@ -62,6 +64,21 @@ while IFS=$'\t' read -r name order wait notes || [[ -n "${name:-}" ]]; do
     failed=1
   fi
 done <"${ROOT_DIR}/config/boot-order.tsv"
+
+# A server rebuilt from its kit disk may carry an older machine password than
+# the domain has. Check every running member server's trust, and repair it.
+if [[ "$failed" -eq 0 ]]; then
+  while IFS= read -r name; do
+    [[ "$name" == "$LAB_DC" ]] && continue
+    [[ "$(hv_vm_state "$name")" == "running" ]] || continue
+    if lab_check_trust "$name"; then
+      printf '  [OK]   %s domain trust\n' "$name"
+    else
+      printf '  [FAIL] %s domain trust\n' "$name"
+      failed=1
+    fi
+  done < <(lab_server_names)
+fi
 
 if [[ "$failed" -ne 0 ]]; then
   die "Phase 5 checkpoint failed"

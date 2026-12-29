@@ -110,18 +110,30 @@ hv_delete_vm() {
   lv_virsh undefine "$name" --nvram >/dev/null
 }
 
+# libvirt keeps the disk when a domain is undefined. A rebuild needs a fresh
+# copy, so remove the VM's own disk under VM_ROOT (never the converted source).
+hv_delete_vm_disk() {
+  local name="$1" disk
+  lab_is_lab_vm "$name" || die "Refusing to delete the disk of ${name}: not a lab VM"
+  [[ "$name" == "${LAB_PREFIX:?}-"* ]] || die "Refusing to delete the disk of ${name}"
+  disk="${VM_ROOT:?}/${name}/${name}.qcow2"
+  if [[ -f "$disk" ]]; then
+    log "Deleting disk ${disk}"
+    rm -f -- "$disk"
+  fi
+}
+
 hv_close_lab_media() {
   return 0
 }
 
 hv_local_vm_dirs() {
   local name dest
-  while IFS=$'\t' read -r name _ || [[ -n "${name:-}" ]]; do
-    [[ -z "${name:-}" || "$name" =~ ^# ]] && continue
-    [[ "$name" == "name" ]] && continue
+  while IFS= read -r name; do
     dest="${VM_ROOT}/${name}"
     [[ -d "$dest" ]] && printf '%s\n' "$dest"
-  done <"${ROOT_DIR}/config/topology.tsv"
+  done < <(lab_all_vm_names)
+  return 0
 }
 
 hv_set_description() {

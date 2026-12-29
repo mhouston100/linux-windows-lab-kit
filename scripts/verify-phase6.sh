@@ -43,14 +43,14 @@ else
 fi
 
 # Ensure we did not delete VMs during verify
-for name in HYD-DC1 HYD-CM1 HYD-GW1; do
+while IFS= read -r name; do
   if hv_vm_exists "$name"; then
     printf '  [OK]   VM still present after dry checks: %s\n' "$name"
   else
     printf '  [FAIL] VM missing (should not have deleted): %s\n' "$name"
     failed=1
   fi
-done
+done < <(lab_server_names)
 
 check "SOURCE_DIR still exists" test -d "$SOURCE_DIR"
 check "lab ZIP still present" test -f "$LAB_ZIP_PATH"
