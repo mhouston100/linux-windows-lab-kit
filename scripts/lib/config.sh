@@ -11,6 +11,10 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/dns.sh"
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/vms.sh"
 # shellcheck source=identity.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/identity.sh"
+# shellcheck source=guest.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/guest.sh"
+# shellcheck source=clients.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/clients.sh"
 
 # Sane defaults for this lab host. --dest replaces the root; source/ and tmp/
 # stay underneath it so a kit never lands in the git repo or on a full /home.

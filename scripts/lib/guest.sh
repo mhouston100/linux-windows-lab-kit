@@ -55,3 +55,22 @@ lab_check_trust() {
   log "${name}: ${out:-no answer}"
   return "$rc"
 }
+
+# Record that VM $1 was checked after its build: VerifiedDate in the guest's
+# HKLM\SOFTWARE\LabKit and in the kit's build record. Only for a VM whose
+# build record has no check yet.
+lab_mark_verified() {
+  local name="$1" verified out
+  verified="$(lab_build_field "$name" 4 2>/dev/null || true)"
+  [[ -n "$verified" && "$verified" == "-" ]] || return 0
+  set +e
+  out="$(printf '%s\n' "New-Item -Path 'HKLM:\\SOFTWARE\\LabKit' -Force | Out-Null; Set-ItemProperty -Path 'HKLM:\\SOFTWARE\\LabKit' -Name VerifiedDate -Value (Get-Date -Format o); 'VERIFIED'" \
+    | lab_guest_ps "$name" 120 2>&1)"
+  set -e
+  if [[ "$out" == *VERIFIED* ]]; then
+    lab_build_verified "$name"
+    log "${name}: build checked"
+  else
+    warn "${name}: VerifiedDate was not written: $(tail -n 1 <<<"$out")"
+  fi
+}

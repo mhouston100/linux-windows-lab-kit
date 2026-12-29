@@ -24,6 +24,8 @@ LAB_TASKS=(
   "lab-started.done|Phase 5 — lab started"
   "phase5.ok|Phase 5 — checkpoint passed"
   "phase6.ok|Phase 6 — cleanup safety check passed"
+  "clients.done|Phase 7 — clients built (or none selected)"
+  "phase7.ok|Phase 7 — clients checked"
 )
 
 LAB_DONE_N=0

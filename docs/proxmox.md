@@ -169,6 +169,8 @@ rsync writes straight to that directory. It does not stage the file under `/var/
 
 Each guest is OVMF on machine `q35`, with an EFI disk and e1000 NICs, so the Hyper-V image can boot before virtio storage or network drivers exist. CorpNet is `PVE_BRIDGE`. The gateway's second NIC is `PVE_INTERNET_BRIDGE`. There is no VirtualBox-style NAT device. Memory and CPU come from `config/topology.tsv`. The guest agent flag is turned on in the VM config.
 
+Clients (stage 7) use VMIDs 9104–9107 from `config/hypervisors/proxmox/guests.tsv`. Each client disk starts as a local child of `tmp/convert/WindowsParent.qcow2`, is planted, flattened to `tmp/convert/clients/<name>.qcow2` (about 13 GB while it is uploaded), then imported like a server disk and removed locally. A client has an EFI disk with the Microsoft keys pre-enrolled (`pre-enrolled-keys=1`), so Secure Boot is on, and a `tpmstate0` disk (TPM 2.0), both on `PVE_STORAGE`. The memory check reads the node's available memory from the API.
+
 If the name already exists on the node with the expected VMID and a SATA disk, creation is skipped. `--force` deletes that guest and creates it again. A VMID that belongs to a different name is left alone.
 
 Stage 3 does not boot a guest by default. `create-vms.sh --smoke` boots the gateway once and powers it off, but the first boot must be the agent install, so the menu never asks for it. Stage 3 asks for your sudo password on this computer once, because mounting a disk needs root.

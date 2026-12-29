@@ -69,6 +69,46 @@ hv_local_vm_dirs() {
   return 0
 }
 
+# Which guest holds VMID $1, if any.
+vmid_owner() {
+  local want="$1" vmid name node status
+  while IFS=$'\t' read -r vmid name node status || [[ -n "${vmid:-}" ]]; do
+    [[ "$vmid" == "$want" ]] || continue
+    printf '%s\n' "$name"
+    return 0
+  done < <(pve_resources)
+  return 1
+}
+
+# Upload a local qcow2 and import it as the VM's SATA boot disk.
+attach_disk() {
+  local name="$1" vmid="$2" src="$3" base body import
+  base="$(basename "$src")"
+  pve_upload "$src"
+  import="${PVE_STORAGE}:0,import-from=${PVE_IMPORT_STORAGE}:import/${base}"
+  log "Importing ${base} onto ${name} as SATA"
+  # POST is the asynchronous config call. PUT runs the import inside the request,
+  # and pveproxy closes that after 30 seconds with HTTP 596.
+  body="$(pve_form sata0 "$import" boot "order=sata0")"
+  pve_call POST "/nodes/$(pve_quote "$PVE_NODE")/qemu/${vmid}/config" --data "$body"
+  pve_expect POST "/nodes/${PVE_NODE}/qemu/${vmid}/config"
+  pve_follow "$PVE_RESPONSE"
+  if [[ "${PVE_REMOVE_UPLOADS:-1}" == "1" ]]; then
+    log "Removing uploaded ${base} from ${PVE_IMPORT_STORAGE}"
+    pve_delete_import "$base"
+  fi
+}
+
+hv_host_memory() {
+  pve_prepare
+  pve_call GET "/nodes/$(pve_quote "$PVE_NODE")/status"
+  pve_expect GET "/nodes/${PVE_NODE}/status"
+  printf '%s' "$PVE_RESPONSE" | python3 -c 'import json, sys
+m = json.load(sys.stdin)["data"]["memory"]
+avail = m.get("available") or m.get("free") or 0
+print(int(avail) // 1048576, int(m.get("total") or 0) // 1048576)'
+}
+
 hv_set_description() {
   local name="$1" text="$2" row vmid body
   pve_prepare
@@ -91,7 +131,7 @@ hv_description_ok() {
 # Stage 3 mounts each converted disk to plant the guest agent. Nothing else
 # on Proxmox needs sudo.
 hv_stage_needs_privileges() {
-  [[ "$1" == "3" ]]
+  [[ "$1" == "3" || "$1" == "7" ]]
 }
 
 hv_prepare_privileged() {

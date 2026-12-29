@@ -68,6 +68,10 @@ load_boot_order() {
   while IFS=$'\t' read -r name order wait notes || [[ -n "${name:-}" ]]; do
     [[ -z "${name:-}" || "$name" =~ ^# ]] && continue
     [[ "$name" == "name" ]] && continue
+    # A client that was never built is not part of this lab.
+    if lab_vm_optional "$name" && [[ "$(vm_state "$name")" == "missing" ]]; then
+      continue
+    fi
     NAMES+=("$name")
     ORDERS+=("$order")
     WAITSECS+=("${wait:-0}")
@@ -256,9 +260,15 @@ cmd_exec_ps() {
   pwfile="$(mktemp "${TMPDIR:-/tmp}/lab-vbox-pw.XXXXXX")"
   chmod 600 "$pwfile"
   printf '%s' "$LAB_ADMIN_PASSWORD" >"$pwfile"
+  # Clients log on as their local Administrator (a workgroup client has no
+  # domain account); servers as the lab's domain account.
+  local -a logon=(--username "$LAB_ADMIN_USER" --domain "$LAB_DOMAIN")
+  if lab_is_client "$EXEC_VM"; then
+    logon=(--username Administrator)
+  fi
   set +e
   out="$(VBoxManage guestcontrol "$EXEC_VM" run --exe 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' \
-    --username "$LAB_ADMIN_USER" --domain "$LAB_DOMAIN" --passwordfile "$pwfile" \
+    "${logon[@]}" --passwordfile "$pwfile" \
     --wait-stdout --wait-stderr --timeout "$((EXEC_TIMEOUT * 1000))" \
     -- -NoProfile -Command "$outer" 2>&1)"
   rc=$?

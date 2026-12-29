@@ -65,15 +65,6 @@ converted_disk() {
   printf '%s/%s.qcow2\n' "$CONVERT_DIR" "$stem"
 }
 
-vmid_owner() {
-  local want="$1" vmid name node status
-  while IFS=$'\t' read -r vmid name node status || [[ -n "${vmid:-}" ]]; do
-    [[ "$vmid" == "$want" ]] || continue
-    printf '%s\n' "$name"
-    return 0
-  done < <(pve_resources)
-  return 1
-}
 
 create_one_vm() {
   local name="$1" memory_mb="$2" cpus="$3" disk_basename="$4" nic1="$5" nic2="$6"
@@ -149,23 +140,6 @@ create_one_vm() {
   log "Created ${name}"
 }
 
-attach_disk() {
-  local name="$1" vmid="$2" src="$3" base body import
-  base="$(basename "$src")"
-  pve_upload "$src"
-  import="${PVE_STORAGE}:0,import-from=${PVE_IMPORT_STORAGE}:import/${base}"
-  log "Importing ${base} onto ${name} as SATA"
-  # POST is the asynchronous config call. PUT runs the import inside the request,
-  # and pveproxy closes that after 30 seconds with HTTP 596.
-  body="$(pve_form sata0 "$import" boot "order=sata0")"
-  pve_call POST "/nodes/$(pve_quote "$PVE_NODE")/qemu/${vmid}/config" --data "$body"
-  pve_expect POST "/nodes/${PVE_NODE}/qemu/${vmid}/config"
-  pve_follow "$PVE_RESPONSE"
-  if [[ "${PVE_REMOVE_UPLOADS:-1}" == "1" ]]; then
-    log "Removing uploaded ${base} from ${PVE_IMPORT_STORAGE}"
-    pve_delete_import "$base"
-  fi
-}
 
 smoke_one() {
   local name="$1" row vmid

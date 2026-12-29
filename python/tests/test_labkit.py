@@ -146,7 +146,7 @@ class StageTests(unittest.TestCase):
             loaded = load_config(root, dest=str(root / "dest"))
             chosen, blocked = stages_to_run(loaded)
             self.assertEqual(blocked, "")
-            self.assertEqual([stage.number for stage in chosen], [1, 2, 3, 4, 5, 6])
+            self.assertEqual([stage.number for stage in chosen], [1, 2, 3, 4, 5, 6, 7])
 
     def test_next_stage_starts_at_one_and_moves_forward(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1494,7 +1494,7 @@ class GuestAgentTests(unittest.TestCase):
 
     def test_each_stage_script_checks_the_virtio_iso_before_work(self) -> None:
         repo = Path(__file__).resolve().parents[2]
-        for number in range(1, 7):
+        for number in range(1, 8):
             text = (repo / "scripts" / f"phase{number}.sh").read_text(encoding="utf-8")
             self.assertIn("require_virtio_iso", text)
         with tempfile.TemporaryDirectory() as tmp:
@@ -1904,7 +1904,7 @@ class BuildPlanTests(unittest.TestCase):
         self.assertEqual(plan.build, ["HYD-GW1"])
         self.assertEqual(plan.rebuild, [])
         self.assertEqual(plan.env(), {})
-        self.assertEqual([stage.number for stage in stages_to_reopen(plan)], [3, 4, 5, 6])
+        self.assertEqual([stage.number for stage in stages_to_reopen(plan)], [3, 4, 5, 6, 7])
 
     def test_ticked_vms_are_rebuilt_but_never_the_dc_alone(self) -> None:
         rows = [_row("HYD-DC1", "running"), _row("HYD-GW1", "poweroff"), _row("HYD-CM1", "running")]
@@ -2097,3 +2097,98 @@ class VmGridTests(unittest.IsolatedAsyncioTestCase):
                 plan = plan_build(app._vm_rows, set(app._rebuild_ticks), app.cfg.dc_name, clients=set(app.cfg.clients))
                 self.assertEqual(plan.rebuild, ["HYD-CM1"])
                 self.assertEqual(plan.build, ["HYD-GW1", "HYD-CM1", "HYD-CLIENT1"])
+
+
+class ClientTests(unittest.TestCase):
+    def _bash(self, root: Path, body: str, extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        repo = Path(__file__).resolve().parents[2]
+        script = (
+            f'set -euo pipefail; source "{repo}/scripts/lib/config.sh"; '
+            f'export LAB_IDENTITY_FILE="{root}/lab-identity.tsv" TMP_DIR="{root}/tmp" LAB_DC=HYD-DC1 LAB_PREFIX=HYD '
+            'LAB_DOMAIN=Corp LAB_ADMIN_USER=LabAdmin LAB_WINDOWS_TIMEZONE="AUS Eastern Standard Time"; '
+            + body
+        )
+        env = os.environ.copy()
+        env["LAB_ADMIN_PASSWORD"] = "P@ss<w>&'rd"
+        env.update(extra or {})
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
+
+    def test_answer_file_is_valid_xml_with_the_short_name(self) -> None:
+        import xml.etree.ElementTree as ET
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._bash(Path(tmp), "lab_client_unattend HYD-CLIENT3")
+            self.assertEqual(run.returncode, 0, run.stderr)
+            tree = ET.fromstring(run.stdout)
+            ns = {"u": "urn:schemas-microsoft-com:unattend"}
+            names = [e.text for e in tree.iterfind(".//u:ComputerName", ns)]
+            self.assertEqual(names, ["CLIENT3"])
+            values = [e.text for e in tree.iterfind(".//u:Value", ns)]
+            self.assertEqual(values, ["P@ss<w>&'rd", "P@ss<w>&'rd"])
+            zones = {e.text for e in tree.iterfind(".//u:TimeZone", ns)}
+            self.assertEqual(zones, {"AUS Eastern Standard Time"})
+            self.assertIn(r"C:\Windows\Temp\lab-kit\first-boot.ps1", run.stdout)
+
+    def test_settings_carry_the_join_only_for_domain_clients(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            domain = self._bash(root, "lab_client_settings HYD-CLIENT1", {"LAB_CLIENT_DOMAIN_FQDN": "corp.example"})
+            self.assertEqual(domain.returncode, 0, domain.stderr)
+            self.assertIn("kind=domain\n", domain.stdout)
+            self.assertIn("domain=corp.example\n", domain.stdout)
+            self.assertIn("netbios=Corp\n", domain.stdout)
+            crlf = self._bash(root, "lab_client_settings HYD-CLIENT1 | grep -c $'\\r$'", {"LAB_CLIENT_DOMAIN_FQDN": "corp.example"})
+            self.assertEqual(crlf.stdout.strip(), "6")
+            workgroup = self._bash(root, "lab_client_settings HYD-CLIENT4")
+            self.assertEqual(workgroup.returncode, 0, workgroup.stderr)
+            self.assertIn("kind=workgroup", workgroup.stdout)
+            self.assertNotIn("password", workgroup.stdout)
+            missing = self._bash(root, "lab_client_settings HYD-CLIENT2")
+            self.assertNotEqual(missing.returncode, 0)
+
+    def test_plant_writes_only_while_the_build_is_pending(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            win = root / "Windows"
+            (win / "System32" / "config").mkdir(parents=True)
+            (win / "System32" / "config" / "SYSTEM").write_bytes(b"hive")
+            fakes = ('ga_hive_tool() { GA_HIVE_TOOL=x; }; dotnet() { cat >> "$TMP_DIR/hive.log"; }; '
+                     'ga_hive_record() { printf "%s|%s|%s|%s\\n" "$@"; }; ')
+            first = self._bash(root, fakes + f'lab_client_plant_mounted HYD-CLIENT3 "{win}"; echo none',
+                               {"LAB_CLIENT_DOMAIN_FQDN": "corp.example"})
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertFalse((win / "Panther" / "unattend.xml").exists())
+            run = self._bash(root, fakes + 'lab_build_prepare HYD-DC1:1 HYD-CLIENT3:1; '
+                             f'lab_client_plant_mounted HYD-CLIENT3 "{win}"; lab_client_plant_mounted HYD-DC1 "{win}"')
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("<ComputerName>CLIENT3</ComputerName>", (win / "Panther" / "unattend.xml").read_text())
+            self.assertIn("kind=workgroup", (win / "Temp" / "lab-kit" / "client.txt").read_text())
+            self.assertIn("PreventDeviceEncryption|dword|1", (root / "tmp" / "hive.log").read_text())
+
+    def test_memory_check_fails_warns_or_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            short = self._bash(root, 'hv_host_memory() { echo "6000 32000"; }; lab_check_memory 8192')
+            self.assertNotEqual(short.returncode, 0)
+            self.assertIn("Not enough memory", short.stderr)
+            close = self._bash(root, 'hv_host_memory() { echo "11000 32000"; }; lab_check_memory 8192')
+            self.assertEqual(close.returncode, 0, close.stderr)
+            self.assertIn("would be left", close.stderr)
+            fine = self._bash(root, 'hv_host_memory() { echo "40000 64000"; }; lab_check_memory 8192')
+            self.assertEqual(fine.returncode, 0)
+            self.assertNotIn("WARNING", fine.stderr)
+
+    def test_trust_check_never_logs_the_password(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            run = self._bash(Path(tmp), 'lab_guest_ps() { cat; }; lab_check_trust HYD-CM1 || true; '
+                             'lab_trust_ps | grep -c "Test-ComputerSecureChannel -Repair"')
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertNotIn("P@ss", run.stdout + run.stderr)
+            self.assertEqual(run.stdout.strip().splitlines()[-1], "1")
+
+    def test_client_only_plan_reopens_the_client_stage(self) -> None:
+        rows = [_row("HYD-DC1", "running"), _row("HYD-CLIENT2", "missing", "client", wanted=True)]
+        plan = plan_build(rows, set(), "HYD-DC1")
+        self.assertEqual(plan.build, ["HYD-CLIENT2"])
+        self.assertFalse(plan.servers)
+        self.assertEqual([stage.number for stage in stages_to_reopen(plan)], [7])

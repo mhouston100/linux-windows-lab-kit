@@ -40,6 +40,8 @@ STAGES: tuple[Stage, ...] = (
           needs_sudo=True),
     Stage(6, "phase6", "Cleanup safety check", "phase6.ok", "phase3.ok",
           ("phase6.ok",)),
+    Stage(7, "phase7", "Build the clients", "phase7.ok", "phase5.ok",
+          ("clients.done", "phase7.ok"), needs_sudo=True),
 )
 
 
@@ -55,11 +57,12 @@ def needs_finish(stages: list[Stage]) -> bool:
 def stage_needs_sudo(stage: Stage, hypervisor: str) -> bool:
     """True when the stage mounts a guest disk on this machine.
 
-    VirtualBox mounts the disks in stages 3 and 5. Proxmox plants the guest
-    agent while it creates the guests, so only stage 3 mounts anything.
+    VirtualBox mounts the disks in stages 3 and 5. Proxmox and libvirt plant
+    the guest agent while they create the guests. Every backend plants a
+    client's disk in stage 7.
     """
     if hypervisor in {"proxmox", "libvirt"}:
-        return stage.number == 3
+        return stage.number in {3, 7}
     return stage.needs_sudo
 
 

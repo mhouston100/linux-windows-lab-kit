@@ -32,6 +32,8 @@ Stage 2 writes `tmp/convert/HYD-DC1.vdi` and the same for CM and the gateway. Th
 
 Stage 3 copies that VDI into `VM_ROOT/<name>/` with `cp --reflink=always`, then gives the copy a new disk UUID. A hardlink would keep the original UUID, and VirtualBox refuses to register the same UUID at two paths. The copy is cheap on btrfs because of the reflink. Each VM is registered under `VM_ROOT`, given the memory and CPU count from the topology, and set to EFI. The disk is attached on SATA.
 
+Clients (stage 7) each get a reflink copy of `tmp/convert/WindowsParent.vdi` under `VM_ROOT/<name>/`, with a new disk UUID. They are EFI with a TPM 2.0 and Secure Boot with the Microsoft keys (`modifynvram ... enrollmssignatures`), which needs VirtualBox 7. Guest control logs on to a client as its local Administrator; to a server as the lab's domain account.
+
 If the VM already exists and its disk is attached, creation is skipped. `--force` unregisters it and creates it again. If the VM exists without that disk, the disk is attached and creation is not repeated.
 
 ## Guest Additions

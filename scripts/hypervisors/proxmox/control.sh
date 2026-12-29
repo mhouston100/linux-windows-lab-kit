@@ -70,6 +70,10 @@ load_boot_order() {
   while IFS=$'\t' read -r name order wait notes || [[ -n "${name:-}" ]]; do
     [[ -z "${name:-}" || "$name" =~ ^# ]] && continue
     [[ "$name" == "name" ]] && continue
+    # A client that was never built is not part of this lab.
+    if lab_vm_optional "$name" && [[ "$(hv_vm_state "$name")" == "missing" ]]; then
+      continue
+    fi
     NAMES+=("$name")
     ORDERS+=("$order")
     WAITSECS+=("${wait:-0}")

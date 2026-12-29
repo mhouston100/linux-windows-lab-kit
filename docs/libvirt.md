@@ -41,11 +41,13 @@ HYD-CM1 boots with SQL Server, Configuration Manager and WSUS held (disabled on 
 
 ## Host
 
-Packages: `libvirt`, `qemu-desktop`, `virt-install`, `edk2-ovmf`, `dnsmasq`. This account in group `libvirt`. Nested VT-x should be `Y` if you later run Proxmox as a KVM guest (`/sys/module/kvm_intel/parameters/nested`).
+Packages: `libvirt`, `qemu-desktop`, `virt-install`, `edk2-ovmf`, `dnsmasq`, and `swtpm` for the clients' TPM 2.0. This account in group `libvirt`. Nested VT-x should be `Y` if you later run Proxmox as a KVM guest (`/sys/module/kvm_intel/parameters/nested`).
 
 ```bash
 sudo systemctl enable --now virtqemud.socket virtnetworkd.socket virtnodedevd.socket virtstoraged.socket virtlogd.socket virtlockd.socket
 ```
+
+Clients (stage 7) are qcow2 children of one read-only copy of `WindowsParent` at `VM_ROOT/HYD-WindowsParent/WindowsParent.qcow2`. Each client is `q35` with UEFI Secure Boot (the firmware with the Microsoft keys enrolled, picked by virt-install) and an emulated TPM 2.0 (`tpm-crb`, swtpm). Deleting a client also drops its TPM state (`virsh undefine --nvram --tpm`). Host memory is read from `/proc/meminfo` for a local URI and `virsh nodememstats` for another.
 
 **Test connection** opens the URI, checks `/dev/kvm`, and looks for the `default` network. It does not create a guest.
 

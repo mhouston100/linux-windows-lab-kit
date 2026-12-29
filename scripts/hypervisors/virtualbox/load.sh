@@ -146,6 +146,10 @@ hv_close_lab_media() {
   done
 }
 
+hv_host_memory() {
+  lab_local_memory
+}
+
 hv_set_description() {
   VBoxManage modifyvm "$1" --description "$2" >/dev/null
 }
@@ -155,7 +159,7 @@ hv_description_ok() {
 }
 
 hv_stage_needs_privileges() {
-  [[ "$1" == "3" || "$1" == "5" ]]
+  [[ "$1" == "3" || "$1" == "5" || "$1" == "7" ]]
 }
 
 hv_prepare_privileged() {

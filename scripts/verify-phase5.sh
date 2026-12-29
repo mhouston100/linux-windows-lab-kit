@@ -6,8 +6,6 @@
 set -euo pipefail
 # shellcheck source=lib/config.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/config.sh"
-# shellcheck source=lib/guest.sh
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/guest.sh"
 
 load_config 0
 hv_load
@@ -77,6 +75,13 @@ if [[ "$failed" -eq 0 ]]; then
       printf '  [FAIL] %s domain trust\n' "$name"
       failed=1
     fi
+  done < <(lab_server_names)
+fi
+
+# Servers built since their last check get VerifiedDate (guest and kit record).
+if [[ "$failed" -eq 0 ]]; then
+  while IFS= read -r name; do
+    [[ "$(hv_vm_state "$name")" == "running" ]] && lab_mark_verified "$name"
   done < <(lab_server_names)
 fi
 

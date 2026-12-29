@@ -32,7 +32,7 @@ CorpNet is the lab LAN. Only the gateway has a second adapter, so the lab can re
 
 The domain, account, and network names come from configuration. The defaults are domain `Corp`, user `LabAdmin`, prefix `HYD`, and network `CorpNet`. The password is whatever you set in `config/lab.env`. The scripts never print it and the file is gitignored.
 
-Client VMs (domain-joined and workgroup Windows 11 machines built from `WindowsParent`) are described in the topology and have an unattend template, but they are not created yet. Bare-metal Autopilot and OSD seats in the original guide are out of scope.
+Client VMs (two domain-joined and two workgroup Windows 11 machines built from `WindowsParent`) are built in stage 7 when they are ticked in the menu. Bare-metal Autopilot and OSD seats in the original guide are out of scope, and so is the Configuration Manager client on the lab clients (install or push it after the build).
 
 ## What a run actually does
 
@@ -63,7 +63,7 @@ From a shell without a terminal, `./scripts/lab.sh` prints the checklist and exi
 
 `--rebuild HYD-CM1[,NAME]` deletes those VMs and builds them again; `--rebuild-all` rebuilds every lab VM. `all` and `phaseN` also build every missing server and every client in `LAB_CLIENTS`, and refuse to start when the domain controller is missing but other lab VMs exist, unless `--rebuild-all` is given. `./scripts/lab-vms.sh` prints the state of every lab VM.
 
-`phaseN` uses the same dependency rules and exits 1 when the stage is blocked or the script fails. `all` walks stages 1–6, skips stages that already passed, and stops on the first failure. Stage 5 powers the VMs on and leaves them running. A run that reaches stage 5 ends with `scripts/lab-finish.sh`, which applies `LAB_FINAL_STATE`: `on` (the default) leaves the lab running, `off` stops it. `--leave-off` or `--leave-running` overrides the setting for one run. Stage 6 only checks that cleanup refuses to delete anything; it does not delete the lab.
+`phaseN` uses the same dependency rules and exits 1 when the stage is blocked or the script fails. `all` walks stages 1–7, skips stages that already passed, and stops on the first failure. Stage 5 powers the VMs on and leaves them running. A run that reaches stage 5 ends with `scripts/lab-finish.sh`, which applies `LAB_FINAL_STATE`: `on` (the default) leaves the lab running, `off` stops it. `--leave-off` or `--leave-running` overrides the setting for one run. Stage 6 only checks that cleanup refuses to delete anything; it does not delete the lab. Stage 7 builds the selected clients; with none selected it passes at once.
 
 Finished steps record a timestamp under `TMP_DIR/.markers`. The next run skips a step while its marker exists, even if you removed the files by hand. `--force` ignores the markers and runs the step again.
 
@@ -210,12 +210,31 @@ On an interactive terminal that command also asks you to type `YES`. `a` does no
 
 `--all-work` still means the VMs plus the scratch trees under `tmp/`, and it leaves `source/` in place. Other flags are `--vms`, `--tmp`, `--convert`, and `--identity`.
 
+### Stage 7 — Clients
+
+Stage 7 builds the clients ticked in the VM grid (`LAB_CLIENTS`) that do not exist yet, plus any existing client ticked for a rebuild. With none selected it passes at once.
+
+| VM | Grid label | Computer name | Kind |
+|----|------------|---------------|------|
+| HYD-CLIENT1 | Domain Client 1 | CLIENT1 | joined to the lab domain |
+| HYD-CLIENT2 | Domain Client 2 | CLIENT2 | joined to the lab domain |
+| HYD-CLIENT3 | Workgroup Client 1 | CLIENT3 | workgroup, time from HYD-DC1 |
+| HYD-CLIENT4 | Workgroup Client 2 | CLIENT4 | workgroup, time from HYD-DC1 |
+
+`scripts/build-clients.sh` does the work:
+
+1. Starts the lab and waits until HYD-DC1 reports its directory, DNS and an active DHCP scope, and reads the domain's DNS name from it. The gateway's NAT is checked too (a warning only).
+2. Checks that the hypervisor host has memory for the new clients (4 GB each, `config/clients.tsv`). It stops when they do not fit and warns when less than 4 GB or 10% of the host would be left.
+3. Deletes the clients being rebuilt, then removes what any earlier client of the same name left behind: its computer account and DNS records on HYD-DC1, and its device record in Configuration Manager when HYD-CM1 is running (best effort).
+4. Creates each client from the generalized `WindowsParent` disk. Only the client's own disk is written: a qcow2 child of one read-only parent copy on libvirt, a reflink copy on VirtualBox, and a child that is flattened and uploaded on Proxmox. The disk gets an answer file (`templates/unattend/client-oobe.xml.tmpl`: computer name, Sydney time zone, the lab password on the built-in Administrator, automatic logon, Remote Desktop on), the first-boot script, the guest tools, the build info, and a setting that stops BitLocker device encryption. Clients use UEFI with Secure Boot (Microsoft keys) and a TPM 2.0; servers keep plain UEFI.
+5. Starts the clients. Windows setup runs from the answer file; on first logon `first-boot.ps1` joins a domain client to the domain (retrying while the network comes up) or points a workgroup client's clock at HYD-DC1, then installs the guest tools, which restarts the client. The stage then checks each client's name, domain or workgroup, and Remote Desktop, and writes `VerifiedDate`.
+
 ## Repository layout
 
 ```text
 config/lab.env.example          # copy to lab.env; lab.env is gitignored
 config/lab-identity.tsv         # written by stage 3: each VM's UUID and MACs (gitignored)
-config/clients.tsv              # client VMs (built when LAB_CLIENTS names them)
+config/clients.tsv              # client VMs: kind, grid label, memory, CPUs (built when LAB_CLIENTS names them)
 config/topology.tsv             # shared VM shape
 config/boot-order.tsv           # start order and pauses
 config/guest-network.tsv        # CorpNet addresses / RRAS / DHCP for first-boot

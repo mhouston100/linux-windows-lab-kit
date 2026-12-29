@@ -204,6 +204,8 @@ pve_ga_plant_mounted() {
     warn "Windows directory not found on ${name}"
     return 1
   }
+  # A client's answer file first: it needs the build still pending.
+  lab_client_plant_mounted "$name" "$win" || return 1
   lab_build_settings_mounted "$name" "$win" || return 1
   dir="${win}/Temp/pve-ga"
   sig="$(pve_ga_signature)" || return 1
@@ -246,8 +248,13 @@ pve_ga_plant_mounted() {
   if [[ ! -f "${hive}.before-pve-ga" ]]; then
     cp -a -- "$hive" "${hive}.before-pve-ga" || return 1
   fi
-  log "Setting one-shot autologon and RunOnce on ${name}"
-  pve_ga_write_registry "$hive" || return 1
+  if lab_is_client "$name"; then
+    # The answer file logs on as Administrator and runs first-boot.ps1.
+    log "${name} is a client: first boot runs from its answer file"
+  else
+    log "Setting one-shot autologon and RunOnce on ${name}"
+    pve_ga_write_registry "$hive" || return 1
+  fi
   printf '%s\n' "$sig" >"${dir}/planted" || return 1
   PVE_GA_CHANGED=1
 }

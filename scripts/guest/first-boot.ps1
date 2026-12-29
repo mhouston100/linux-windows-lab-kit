@@ -1,6 +1,8 @@
-# Runs once from the planted RunOnce + autologon, on every hypervisor.
-# Sets the kit LAN addresses, RRAS NAT on the gateway, and DHCP options on
-# the DC, then starts the hypervisor tools installer if it is still needed.
+# Runs once from the planted RunOnce + autologon (servers) or the answer
+# file's FirstLogonCommands (clients), on every hypervisor. Sets the kit LAN
+# addresses, RRAS NAT on the gateway, and DHCP options on the DC; joins a
+# domain client to the domain or points a workgroup client's clock at the DC;
+# then starts the hypervisor tools installer if it is still needed.
 $ErrorActionPreference = 'Stop'
 $Root = 'C:\Windows\Temp\lab-kit'
 $Log = Join-Path $Root 'first-boot.log'
@@ -304,6 +306,83 @@ function Enable-LabRemoteDesktop {
     }
 }
 
+# client.txt is planted on client disks only: kind=domain|workgroup, dc=,
+# and for a domain client domain=, netbios=, user=, password=.
+function Read-LabClient {
+    $file = Join-Path $Root 'client.txt'
+    if (-not (Test-Path -LiteralPath $file)) {
+        return $null
+    }
+    $settings = @{}
+    foreach ($line in Get-Content -LiteralPath $file) {
+        $cut = $line.IndexOf('=')
+        if ($cut -gt 0) {
+            $settings[$line.Substring(0, $cut).Trim()] = $line.Substring($cut + 1).Trim()
+        }
+    }
+    return $settings
+}
+
+# Wait for a CorpNet lease from the DC (the client is on DHCP).
+function Wait-LabLease([string]$Dc) {
+    $prefix = ($Dc -replace '\.\d+$', '.')
+    for ($i = 0; $i -lt 60; $i++) {
+        $ip = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPAddress.StartsWith($prefix) -and $_.PrefixOrigin -eq 'Dhcp' }
+        if ($ip) {
+            Write-Log ("lease {0}" -f ($ip.IPAddress -join ','))
+            return $true
+        }
+        Start-Sleep -Seconds 10
+    }
+    Write-Log 'no CorpNet lease after 10 minutes'
+    return $false
+}
+
+# Returns $true when the client joined the domain in this boot (a restart is due).
+function Complete-LabClient($Settings) {
+    $file = Join-Path $Root 'client.txt'
+    $dc = $Settings['dc']
+    if (-not $dc) { $dc = '10.0.0.2' }
+    [void](Wait-LabLease $dc)
+    if ($Settings['kind'] -eq 'workgroup') {
+        # No domain hierarchy to take time from: ask the DC directly.
+        $peer = '{0},0x8' -f $dc
+        & w32tm.exe /config /manualpeerlist:$peer /syncfromflags:manual /reliable:no /update | Out-Null
+        Restart-Service -Name W32Time -ErrorAction SilentlyContinue
+        & w32tm.exe /resync /force | Out-Null
+        Write-Log ("workgroup client; time from {0}" -f $dc)
+        return $false
+    }
+    $cs = Get-CimInstance -ClassName Win32_ComputerSystem
+    if ($cs.PartOfDomain) {
+        Write-Log ("already joined to {0}" -f $cs.Domain)
+        return $false
+    }
+    $account = '{0}\{1}' -f $Settings['netbios'], $Settings['user']
+    $secure = ConvertTo-SecureString $Settings['password'] -AsPlainText -Force
+    $cred = New-Object System.Management.Automation.PSCredential($account, $secure)
+    $joined = $false
+    for ($i = 1; $i -le 20 -and -not $joined; $i++) {
+        try {
+            Add-Computer -DomainName $Settings['domain'] -Credential $cred -Force -ErrorAction Stop
+            $joined = $true
+            Write-Log ("joined {0} (attempt {1})" -f $Settings['domain'], $i)
+        }
+        catch {
+            Write-Log ("join attempt {0}: {1}" -f $i, $_.Exception.Message)
+            Start-Sleep -Seconds 30
+        }
+    }
+    # The password is not needed again.
+    Set-Content -LiteralPath $file -Encoding ASCII -Value (
+        Get-Content -LiteralPath $file | Where-Object { -not $_.StartsWith('password=') })
+    if (-not $joined) {
+        throw 'the domain join did not succeed'
+    }
+    return $true
+}
+
 function Start-LabToolsInstall {
     $pveOk = 'C:\Windows\Temp\pve-ga\installed.ok'
     $vboxOk = 'C:\Windows\Temp\vbox-ga\installed.ok'
@@ -381,9 +460,20 @@ try {
 
     Enable-LabRemoteDesktop
 
+    $client = Read-LabClient
+    $restart = $false
+    if ($null -ne $client) {
+        $restart = Complete-LabClient $client
+    }
+
     Set-Content -LiteralPath (Join-Path $Root 'first-boot.ok') -Value (Get-Date -Format 'o') -Encoding UTF8
     Write-Log 'network done'
+    # The tools installer restarts the guest, which also completes a join.
     Start-LabToolsInstall
+    if ($restart) {
+        Write-Log 'restarting to complete the domain join'
+        Restart-Computer -Force
+    }
     exit 0
 }
 catch {

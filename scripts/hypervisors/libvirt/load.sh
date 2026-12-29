@@ -107,7 +107,9 @@ hv_delete_vm() {
     lv_virsh destroy "$name" >/dev/null || true
   fi
   log "Deleting VM ${name}"
-  lv_virsh undefine "$name" --nvram >/dev/null
+  # --tpm drops a client's TPM state too, so a rebuild with the same UUID
+  # starts with an empty TPM. Older libvirt without --tpm keeps it.
+  lv_virsh undefine "$name" --nvram --tpm >/dev/null 2>&1 || lv_virsh undefine "$name" --nvram >/dev/null
 }
 
 # libvirt keeps the disk when a domain is undefined. A rebuild needs a fresh
@@ -133,7 +135,26 @@ hv_local_vm_dirs() {
     dest="${VM_ROOT}/${name}"
     [[ -d "$dest" ]] && printf '%s\n' "$dest"
   done < <(lab_all_vm_names)
+  dest="$(lv_parent_dir)"
+  [[ -d "$dest" ]] && printf '%s\n' "$dest"
   return 0
+}
+
+# The shared read-only WindowsParent copy the client disks are children of.
+lv_parent_dir() {
+  printf '%s\n' "${VM_ROOT:?}/${LAB_PREFIX:?}-WindowsParent"
+}
+
+hv_host_memory() {
+  local stats free total
+  case "${LIBVIRT_URI:-qemu:///system}" in
+    qemu:///system|qemu:///session) lab_local_memory; return 0 ;;
+  esac
+  # A remote host: free + buffers + cached, as nodememstats reports them (KiB).
+  stats="$(lv_virsh nodememstats 2>/dev/null)" || return 1
+  total="$(awk '$1 == "total" {print int($3/1024)}' <<<"$stats")"
+  free="$(awk '$1 ~ /^(free|buffers|cached)$/ {s += $3} END {print int(s/1024)}' <<<"$stats")"
+  printf '%s %s\n' "$free" "$total"
 }
 
 hv_set_description() {
@@ -149,7 +170,7 @@ hv_description_ok() {
 }
 
 hv_stage_needs_privileges() {
-  [[ "$1" == "3" ]]
+  [[ "$1" == "3" || "$1" == "7" ]]
 }
 
 hv_prepare_privileged() {

@@ -1,6 +1,11 @@
 # name	order	wait_seconds	notes
 # Ordered start (low → high). Stop runs in reverse.
-# CM is last: it is the heaviest first boot. DC must be up before any domain member.
+# CM is the last server: it is the heaviest first boot. DC must be up before any domain member.
+# Clients come after the servers. A client that was never built is skipped.
 HYD-DC1	10	90	Domain controller — wait for AD/DNS
 HYD-GW1	20	30	Gateway after DC
 HYD-CM1	30	60	MECM / SQL last
+HYD-CLIENT1	40	0	Domain client (only when built)
+HYD-CLIENT2	41	0	Domain client (only when built)
+HYD-CLIENT3	42	0	Workgroup client (only when built)
+HYD-CLIENT4	43	0	Workgroup client (only when built)

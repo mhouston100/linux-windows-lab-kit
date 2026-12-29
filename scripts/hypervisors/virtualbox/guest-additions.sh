@@ -205,6 +205,8 @@ ga_prepare_mounted() {
     warn "SOFTWARE hive not found on $name"
     return 1
   fi
+  # A client's answer file first: it needs the build still pending.
+  lab_client_plant_mounted "$name" "$win" || return 1
   lab_build_settings_mounted "$name" "$win" || return 1
   if ga_additions_present "$win"; then
     log "Guest Additions already on the $name disk"
@@ -226,6 +228,10 @@ ga_prepare_mounted() {
     fi
   fi
   fb_stage_files "$win" || return 1
+  if lab_is_client "$name"; then
+    # The answer file logs on as Administrator and runs first-boot.ps1.
+    return 0
+  fi
   if fb_needs_registry "$win"; then
     log "Setting one-shot autologon and RunOnce on $name"
     ga_write_registry "$hive" || return 1
